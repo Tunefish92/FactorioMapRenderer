@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 – 2026-12-19
 
 * Everything that connects is drawn connected when zoomed in: belts with their curves, starts and ends, heat pipes and
   walls with their corners, crossings and ends, walls with their gates. Before, each was the same straight or single

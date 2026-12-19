@@ -32,6 +32,8 @@ services:
       - ${FMR_DATA_HOST_PATH:-./map-data}:/data
       # Optional: the saves folder of your Factorio server, for the "Folder" source in the page.
       # - /path/to/factorio/saves:/saves:ro
+      # Optional: the mods folder of your Factorio server, for saves with mods.
+      # - /path/to/factorio/mods:/mods:ro
       # Optional: your Factorio installation for Linux, read-only. Reads the saves instead of the
       # downloaded headless server and gives the map the icons and names of exactly your game.
       # - /path/to/Factorio:/game:ro

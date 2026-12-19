@@ -13,7 +13,7 @@
 &#xD;
 The save game is chosen in the web UI by an admin: upload a save .zip, take the newest save from a folder (e.g. your Factorio server's saves, mounted at /saves) or copy it over SSH. With the server's RCON the running game is saved first, and a Server tab shows the server's state. A "Refresh snapshot" button fetches the current state again. Visitors only see the map.&#xD;
 &#xD;
-The game reads the save: Factorio's free headless server comes with the image. Icons, names, sprites, ground textures and the star map (Factorio 2.1.23 with Space Age) are included; the page loads nothing from other sites. Reads saves from Factorio 1.0 on, tested up to 2.1.24.</Overview>
+The game reads the save: Factorio's free headless server comes with the image. Icons, names, sprites, ground textures and the star map (Factorio 2.1.25 with Space Age) are included; the page loads nothing from other sites. Reads saves from Factorio 1.0 on, tested up to 2.1.28.</Overview>
   <Category>GameServers: Tools:Utilities</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Tunefish92/unraid-templates/main/templates/factorio-map-renderer.xml</TemplateURL>
@@ -31,6 +31,12 @@ The game reads the save: Factorio's free headless server comes with the image. I
   <Config Name="Admin Password" Target="FMR_ADMIN_PASSWORD" Default="" Mode="" Description="Required, at least 8 characters. Only admins who log in with it (Save game tab of the side panel) can choose or refresh the save game." Type="Variable" Display="always" Required="true" Mask="true"></Config>
 
   <Config Name="Server Saves" Target="/saves" Default="" Mode="ro" Description="Optional: the saves folder of your Factorio server, e.g. /mnt/user/appdata/factorio/saves. Choose 'Folder' with the path /saves in the map." Type="Path" Display="always" Required="false" Mask="false"></Config>
+
+  <Config Name="Server Mods" Target="/mods" Default="" Mode="ro" Description="Optional: the mods folder of your Factorio server, e.g. /mnt/user/appdata/factorio/mods. Saves with mods are then shown with the mods' buildings." Type="Path" Display="always" Required="false" Mask="false"></Config>
+
+  <Config Name="Mod Portal User" Target="FMR_MOD_PORTAL_USER" Default="" Mode="" Description="Optional: your Factorio user name, to download a save's missing mods from the mod portal. Needs the token below." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <Config Name="Mod Portal Token" Target="FMR_MOD_PORTAL_TOKEN" Default="" Mode="" Description="Optional: your Factorio token, from your game's player-data.json (service-token) or your profile page on factorio.com. It is only sent to mods.factorio.com." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
   <Config Name="Game Folder" Target="/game" Default="" Mode="ro" Description="Optional, normally not needed. A Factorio for Linux (the folder with bin and data): reads the saves instead of the downloaded headless server and gives the map the icons and names of exactly your game." Type="Path" Display="advanced" Required="false" Mask="false"></Config>
 

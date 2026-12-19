@@ -109,33 +109,54 @@ public sealed record FactorioInstallation(string Directory, string DataDirectory
 }
 
 /// <summary>The parts of a mod's info.json the renderer needs.</summary>
-public sealed record ModInfo(string Name, string Version, IReadOnlyList<string> Dependencies)
+/// <param name="FactorioVersion">The major version the mod is made for ("2.1"); the game loads no other.</param>
+public sealed record ModInfo(string Name, string Version, IReadOnlyList<string> Dependencies, string FactorioVersion = "0.12")
 {
+    // the game is as forgiving
+    private static readonly JsonDocumentOptions Lenient = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+
+    /// <summary>Reads an info.json file; null when there is none or it is not a mod's.</summary>
     public static ModInfo? TryRead(string path)
     {
-        if (!File.Exists(path))
-            return null;
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            var root = doc.RootElement;
-            var dependencies = root.TryGetProperty("dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array
-                ? deps.EnumerateArray().Select(d => d.GetString() ?? "").ToList()
-                : [];
-            return new ModInfo(root.GetProperty("name").GetString()!, root.GetProperty("version").GetString()!, dependencies);
+            return File.Exists(path) ? TryParse(File.ReadAllText(path)) : null;
         }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or IOException)
+        catch (IOException)
         {
             return null;
         }
     }
 
-    /// <summary>
-    /// Names of the mods this one cannot be loaded without. "? x" and "(?) x" are optional, "! x" excludes x;
-    /// "~ x" and "+ x" are required too, they only change the load order.
-    /// </summary>
-    public IEnumerable<string> RequiredMods => Dependencies
-        .Select(d => d.Trim())
-        .Where(d => d.Length > 0 && d[0] is not ('?' or '!' or '('))
-        .Select(d => d.TrimStart('~', '+', ' ').Split(' ', 2)[0]);
+    /// <summary>Reads the text of an info.json; null when it is not a mod's.</summary>
+    public static ModInfo? TryParse(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json, Lenient);
+            var root = doc.RootElement;
+            var dependencies = root.TryGetProperty("dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array
+                ? deps.EnumerateArray().Select(d => d.GetString() ?? "").ToList()
+                : [];
+            // left out, the game takes 0.12
+            string factorio = root.TryGetProperty("factorio_version", out var made) ? made.GetString() ?? "" : "0.12";
+            return new ModInfo(root.GetProperty("name").GetString()!, root.GetProperty("version").GetString()!, dependencies, factorio);
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>For comparing; 0.0.0 for a version that is none.</summary>
+    public Version ParsedVersion => System.Version.TryParse(Version, out var version) ? Normalise(version) : new Version(0, 0, 0);
+
+    /// <summary>Whether a game of this version loads the mod: only one made for the same major version ("2.1").</summary>
+    public bool IsFor(Version game) => System.Version.TryParse(FactorioVersion, out var made) && made.Major == game.Major && made.Minor == game.Minor;
+
+    /// <summary>The mods this one cannot be loaded without.</summary>
+    public IEnumerable<ModRequirement> Requirements => Dependencies.Select(ModRequirement.TryParse).OfType<ModRequirement>();
+
+    /// <summary>Three numbers, so that "2.1" and "2.1.0" are the same version.</summary>
+    internal static Version Normalise(Version version) => new(version.Major, version.Minor, Math.Max(version.Build, 0));
 }

@@ -17,11 +17,10 @@ public static class FactorioRunner
 
     /// <summary>Runs the save and returns the folder with the export (meta.json, one file per surface).</summary>
     /// <param name="workDirectory">Factorio's write-data folder for this run; emptied first.</param>
-    /// <param name="modsDirectory">Where mods from the mod portal are kept (zip files or folders), if anywhere.</param>
-    public static string Export(FactorioInstallation game, string binary, string savePath, SaveHeader header, string workDirectory,
-        string? modsDirectory, Action<string> log, Action<string, int>? progress = null, TimeSpan? timeout = null)
+    /// <param name="mods">The mods to load the save with; its other mods' buildings are gone in the export.</param>
+    public static string Export(FactorioInstallation game, string binary, string savePath, ModSet mods, string workDirectory, Action<string> log, Action<string, int>? progress = null, TimeSpan? timeout = null)
     {
-        Prepare(game, workDirectory, header.Mods.Select(m => m.Name), modsDirectory, withExporter: true, log);
+        Prepare(game, workDirectory, mods, withExporter: true);
         string output = Path.Combine(workDirectory, "script-output", "map-export");
 
         // Lines of Factorio's log that say how far it has come, in percent of the whole run.
@@ -55,10 +54,10 @@ public static class FactorioRunner
         return output;
     }
 
-    /// <summary>Writes every prototype as JSON (data-raw-dump.json): icons, chart colours; returns its path.</summary>
-    public static string DumpData(FactorioInstallation game, string binary, string workDirectory, Action<string> log)
+    /// <summary>Writes every prototype of the game with these mods as JSON (data-raw-dump.json): icons, chart colours; returns its path.</summary>
+    public static string DumpData(FactorioInstallation game, string binary, ModSet mods, string workDirectory, Action<string> log)
     {
-        Prepare(game, workDirectory, game.BuiltInMods.Keys, modsDirectory: null, withExporter: false, log);
+        Prepare(game, workDirectory, mods, withExporter: false);
         Run(game, binary, workDirectory, ["--dump-data"], _ => { }, log, TimeSpan.FromMinutes(10));
         string dump = Path.Combine(workDirectory, "script-output", "data-raw-dump.json");
         return File.Exists(dump) ? dump : throw new FactorioRunException("Factorio did not write data-raw-dump.json.");
@@ -68,100 +67,65 @@ public static class FactorioRunner
     /// A write-data folder of its own, so that the player's own config, mods and saves are never touched: a
     /// config that points at the game's data, and a mod folder with exactly the mods to load.
     /// </summary>
-    private static void Prepare(FactorioInstallation game, string workDirectory, IEnumerable<string> wantedMods, string? modsDirectory,
-        bool withExporter, Action<string> log)
+    private static void Prepare(FactorioInstallation game, string workDirectory, ModSet modSet, bool withExporter)
     {
         if (Directory.Exists(workDirectory))
+        {
             Directory.Delete(workDirectory, recursive: true);
+        }
         string mods = Path.Combine(workDirectory, "mods");
         Directory.CreateDirectory(mods);
         Directory.CreateDirectory(Path.Combine(workDirectory, "config"));
         File.WriteAllText(Path.Combine(workDirectory, "config", "config.ini"),
             $"[path]\nread-data={game.DataDirectory}\nwrite-data={Path.GetFullPath(workDirectory)}\n\n[other]\ncheck-updates=false\nenable-crash-log-uploading=false\n");
 
-        // Built-in mods (space-age, quality, …) are switched on exactly when the save or one of its mods needs them.
-        var builtIn = game.BuiltInMods;
-        var enabled = new HashSet<string>(StringComparer.Ordinal) { "base" };
-        var missing = new List<string>();
-        var queue = new Queue<string>(wantedMods);
-        while (queue.TryDequeue(out string? name))
+        foreach (var mod in modSet.Mods)
         {
-            if (!enabled.Add(name) && name != "base")
-                continue;
-            if (builtIn.TryGetValue(name, out var info))
+            string link = Path.Combine(mods, Path.GetFileName(mod.Path));
+            if (Directory.Exists(mod.Path))
             {
-                foreach (string dependency in info.RequiredMods)
-                    queue.Enqueue(dependency);
+                Directory.CreateSymbolicLink(link, Path.GetFullPath(mod.Path));
             }
-            else if (name != "base" && !LinkMod(name, modsDirectory, mods, queue))
+            else
             {
-                enabled.Remove(name);
-                missing.Add(name);
+                File.CreateSymbolicLink(link, Path.GetFullPath(mod.Path));
             }
         }
-        if (missing.Count > 0)
-            log($"  Mods of the save that are not available: {string.Join(", ", missing)}. Their buildings are missing from the map" +
-                (modsDirectory is null ? "." : $"; put them into {modsDirectory} to show them."));
-
-        var list = builtIn.Keys.Union(enabled).Select(name => new { name, enabled = enabled.Contains(name) }).ToList();
+        // Built-in mods (space-age, quality, …) are on exactly when the save or one of its mods needs them.
+        var list = game.BuiltInMods.Keys.Union(modSet.BuiltIn).Select(name => new { name, enabled = modSet.BuiltIn.Contains(name) })
+            .Concat(modSet.Mods.Select(mod => new { name = mod.Info.Name, enabled = true })).ToList();
         if (withExporter)
         {
             list.Add(new { name = ExportMod, enabled = true });
             WriteExporter(Path.Combine(mods, ExportMod), game.Version);
         }
         File.WriteAllText(Path.Combine(mods, "mod-list.json"), JsonSerializer.Serialize(new { mods = list }));
+        if (modSet.StartupSettings is { } settings)
+        {
+            WriteSettings(Path.Combine(mods, "mod-settings.dat"), game.Version, settings);
+        }
     }
 
-    /// <summary>Makes a mod from the mods folder available to the run; its own dependencies are queued.</summary>
-    private static bool LinkMod(string name, string? modsDirectory, string runMods, Queue<string> queue)
+    /// <summary>
+    /// Writes the save's startup settings as the game's mod-settings.dat: the mods' prototypes depend on them (which
+    /// buildings there are, how large they are). The file is the game's version, a zero byte and a property tree with
+    /// the one entry "startup".
+    /// </summary>
+    private static void WriteSettings(string path, Version version, byte[] startup)
     {
-        if (modsDirectory is null || !Directory.Exists(modsDirectory))
-            return false;
-        // "name_1.2.3.zip" or a folder "name_1.2.3" / "name"; the newest version wins.
-        string? found = Directory.EnumerateFileSystemEntries(modsDirectory)
-            .Where(p => Path.GetFileName(p) is var f && (f == name || f.StartsWith(name + "_", StringComparison.Ordinal)
-                && Version.TryParse(Path.GetFileNameWithoutExtension(f)[(name.Length + 1)..], out _)))
-            .OrderByDescending(p => Path.GetFileName(p).Length > name.Length + 1 && Version.TryParse(Path.GetFileNameWithoutExtension(p)[(name.Length + 1)..], out var v) ? v : new Version())
-            .FirstOrDefault();
-        if (found is null)
-            return false;
-        string link = Path.Combine(runMods, Path.GetFileName(found));
-        if (Directory.Exists(found))
-            Directory.CreateSymbolicLink(link, Path.GetFullPath(found));
-        else
-            File.CreateSymbolicLink(link, Path.GetFullPath(found));
-        foreach (string dependency in ReadDependencies(found))
-            queue.Enqueue(dependency);
-        return true;
-    }
-
-    private static IEnumerable<string> ReadDependencies(string mod)
-    {
-        string? json = null;
-        if (Directory.Exists(mod))
-            json = File.Exists(Path.Combine(mod, "info.json")) ? File.ReadAllText(Path.Combine(mod, "info.json")) : null;
-        else
+        using var writer = new BinaryWriter(File.Create(path));
+        foreach (int part in new[] { version.Major, version.Minor, Math.Max(version.Build, 0), 0 })
         {
-            using var zip = System.IO.Compression.ZipFile.OpenRead(mod);
-            var entry = zip.Entries.FirstOrDefault(e => e.Name == "info.json" && e.FullName.Count(c => c == '/') <= 1);
-            if (entry is not null)
-            {
-                using var reader = new StreamReader(entry.Open());
-                json = reader.ReadToEnd();
-            }
+            writer.Write((ushort)part);
         }
-        if (json is null)
-            return [];
-        string temp = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(temp, json);
-            return ModInfo.TryRead(temp)?.RequiredMods.ToList() ?? [];
-        }
-        finally
-        {
-            File.Delete(temp);
-        }
+        writer.Write((byte)0);
+        writer.Write((byte)PropertyTree.Dictionary);
+        writer.Write((byte)0);
+        writer.Write(1u);
+        writer.Write((byte)0);
+        writer.Write((byte)"startup".Length);
+        writer.Write("startup"u8);
+        writer.Write(startup);
     }
 
     private static void WriteExporter(string directory, Version gameVersion)
@@ -225,7 +189,7 @@ public static class FactorioRunner
         if (!process.WaitForExit(timeout))
         {
             process.Kill(entireProcessTree: true);
-            throw new FactorioRunException($"Factorio did not finish within {timeout.TotalMinutes:0} minutes.");
+            throw new FactorioRunException($"Factorio did not finish within {timeout.TotalMinutes:0} minutes.") { TimedOut = true };
         }
         process.WaitForExit();
         if (process.ExitCode != 0)
@@ -239,4 +203,8 @@ public static class FactorioRunner
 }
 
 /// <summary>Running the game failed; the message tells why.</summary>
-public sealed class FactorioRunException(string message) : Exception(message);
+public sealed class FactorioRunException(string message) : Exception(message)
+{
+    /// <summary>The game was stopped because it took too long: trying again would take as long.</summary>
+    public bool TimedOut { get; init; }
+}

@@ -16,7 +16,8 @@ public sealed record SaveMod(string Name, string Version);
 /// "level.dat" (older saves). It begins with: version (4 × u16), a byte, the campaign, level and base mod names
 /// (strings with a space-optimized length), a few flags, the version it was loaded from, then the mod list:
 /// a space-optimized count and per mod its name, version (3 × space-optimized u16) and CRC (u32). The flags in
-/// between have changed between versions, so the mod list is found by trying where it can begin.
+/// between have changed between versions, so the mod list is found by trying where it can begin. After it come a CRC
+/// (u32) and the mods' startup settings as a property tree (see <see cref="PropertyTree"/>).
 /// </remarks>
 public sealed record SaveHeader(string Name, Version GameVersion, string Scenario, IReadOnlyList<SaveMod> Mods)
 {
@@ -27,7 +28,13 @@ public sealed record SaveHeader(string Name, Version GameVersion, string Scenari
     public static readonly Version Oldest = new(1, 0, 0);
 
     /// <summary>The newest Factorio this version of the renderer was tried with; saves of newer ones are untested.</summary>
-    public static readonly Version TestedUpTo = new(2, 1, 24);
+    public static readonly Version TestedUpTo = new(2, 1, 28);
+
+    /// <summary>
+    /// The startup settings of the mods the save was played with, as the property tree the game wrote; null when there
+    /// are none or they could not be read. The game takes them over into its mod-settings.dat as they are.
+    /// </summary>
+    public byte[]? StartupSettings { get; init; }
 
     public string GameVersionText => $"{GameVersion.Major}.{GameVersion.Minor}.{GameVersion.Build}";
 
@@ -60,7 +67,7 @@ public sealed record SaveHeader(string Name, Version GameVersion, string Scenari
             var level = zip.Entries.FirstOrDefault(e => e.Name == "level.dat0") ?? zip.Entries.FirstOrDefault(e => e.Name == "level.dat")
                 ?? throw new SaveFormatException("The zip has no level.dat: it is not a Factorio save.");
             string folder = level.FullName.Contains('/') ? level.FullName[..level.FullName.IndexOf('/')] : Path.GetFileNameWithoutExtension(zipPath);
-            byte[] head = ReadStart(level, 1 << 16);
+            byte[] head = ReadStart(level, 1 << 20);
             return Parse(head, folder);
         }
     }
@@ -99,15 +106,22 @@ public sealed record SaveHeader(string Name, Version GameVersion, string Scenari
         // The flags and the "loaded from" version take 10 to 30 bytes, depending on the version.
         for (int offset = 0; offset < 64 && afterNames + offset < data.Length; offset++)
         {
-            if (TryMods(data, afterNames + offset) is { } mods)
-                return new SaveHeader(name, version, campaign.Length > 0 ? $"{campaign}/{level}" : level, mods);
+            if (TryMods(data, afterNames + offset, out int end) is { } mods)
+            {
+                return new SaveHeader(name, version, campaign.Length > 0 ? $"{campaign}/{level}" : level, mods)
+                {
+                    StartupSettings = PropertyTree.TryDictionary(data, end + 4), // after their CRC
+                };
+            }
         }
         throw new SaveFormatException("The mod list of the save could not be found.");
     }
 
     /// <summary>A complete, plausible mod list at this position that contains "base", or null.</summary>
-    private static List<SaveMod>? TryMods(byte[] data, int position)
+    /// <param name="end">The position after the list.</param>
+    private static List<SaveMod>? TryMods(byte[] data, int position, out int end)
     {
+        end = position;
         try
         {
             var r = new Reader(data) { Position = position };
@@ -123,6 +137,7 @@ public sealed record SaveHeader(string Name, Version GameVersion, string Scenari
                 mods.Add(new SaveMod(modName, $"{r.OptimizedU16()}.{r.OptimizedU16()}.{r.OptimizedU16()}"));
                 r.Skip(4); // CRC
             }
+            end = r.Position;
             return mods.Any(m => m.Name == "base") ? mods : null;
         }
         catch (SaveFormatException)

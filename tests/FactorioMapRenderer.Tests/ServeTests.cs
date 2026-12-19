@@ -83,7 +83,8 @@ public sealed class GameTests
     public void Required_dependencies_of_a_mod()
     {
         var mod = new ModInfo("space-age", "2.1.23", ["base >= 2.1.0", "elevated-rails >= 2.1.0", "+ quality >= 2.1.0", "~ recycler", "? optional-mod", "! enemy-mod", "(?) hidden"]);
-        Assert.Equal(["base", "elevated-rails", "quality", "recycler"], mod.RequiredMods);
+        // "+" only recommends: the game starts Space Age without Quality
+        Assert.Equal(["base", "elevated-rails", "recycler"], mod.Requirements.Select(r => r.Name));
     }
 
     [Fact]

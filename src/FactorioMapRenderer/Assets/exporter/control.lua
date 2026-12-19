@@ -172,6 +172,7 @@ local function details_of(entity, type)
       local filters = {}
       for i = 1, entity.filter_slot_count do
         local f = entity.get_filter(i)
+        -- a filter by quality alone has no name: { quality, comparator } as it is
         if f then filters[#filters + 1] = f.name or f end
       end
       return filters

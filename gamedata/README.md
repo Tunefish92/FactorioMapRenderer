@@ -1,6 +1,6 @@
 # Game data
 
-Exported from **Factorio 2.1.23** with Space Age (base, elevated-rails, quality, recycler, space-age) with
+Exported from **Factorio 2.1.25** with Space Age (base, elevated-rails, quality, recycler, space-age) with
 
 ```
 dotnet run --project src/FactorioMapRenderer -c Release -- --export-game-data --game <Factorio folder>

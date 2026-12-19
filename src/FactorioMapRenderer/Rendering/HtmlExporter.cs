@@ -318,6 +318,9 @@ public static partial class HtmlExporter
             yield return ("Play time", SurfaceMap.Duration(export.TicksPlayed));
         var mods = export.Mods.Keys.Where(m => m is not "base" and not "core").Order(StringComparer.Ordinal).ToList();
         yield return ("Mods", mods.Count == 0 ? "None" : string.Join(", ", mods.Select(GameData.Readable)));
+        var missing = export.Header.Mods.Where(m => !export.Mods.ContainsKey(m.Name)).ToList();
+        if (missing.Count > 0)
+            yield return ("Missing mods", $"{string.Join(", ", missing.Select(m => $"{GameData.Readable(m.Name)} {m.Version}"))} (their buildings are not on the map)");
         if (export.PlayerForce is { } force)
         {
             if (force.Technologies > 0)

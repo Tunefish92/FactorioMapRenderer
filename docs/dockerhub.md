@@ -34,6 +34,8 @@ services:
       - ./map-data:/data
       # Optional, read-only: your Factorio server's saves, for the "Folder" source.
       # - /path/to/factorio/saves:/saves:ro
+      # Optional, read-only: your Factorio server's mods, for saves with mods.
+      # - /path/to/factorio/mods:/mods:ro
 ```
 
 Open `http://localhost:8080/`, click **Admin login** in the *Save game* tab of the side panel, and choose the
@@ -52,12 +54,14 @@ Visitors who are not logged in only see the map.
 ## Game data and your own game
 
 The image works out of the box: it brings Factorio's free headless server, which reads the saves, and the game's
-icons, names, map colours, sprites, ground textures and star map, exported from Factorio 2.1.23 with Space Age.
+icons, names, map colours, sprites, ground textures and star map, exported from Factorio 2.1.25 with Space Age.
 For a save newer than that, a newer headless server is downloaded from factorio.com once per version (switch it
-off with `FMR_DOWNLOAD_HEADLESS=false`). Mods from the mod portal go into `map-data/mods/` as zip files. The
+off with `FMR_DOWNLOAD_HEADLESS=false`). Mods from the mod portal
+are taken from your server's mods folder mounted at `/mods`, or from `map-data/mods/` as zip files, or downloaded with
+your Factorio user name and token. The
 headless server in the image is x86-64 only; on ARM machines, mount a Factorio for ARM at `/game`.
 
-Reads saves from Factorio 1.0 on; tested up to 2.1.24. Saves of newer versions most likely work and are marked as
+Reads saves from Factorio 1.0 on; tested up to 2.1.28. Saves of newer versions most likely work and are marked as
 untested on the map.
 
 ## Settings
@@ -67,12 +71,14 @@ untested on the map.
 | `FMR_ADMIN_PASSWORD` | – | **Required**, at least 8 characters, any characters. Protects the save game source. In a compose file write `$$` for every `$`, or pass the password with `env_file` and `format: raw`. |
 | `FMR_MAX_ZOOM` | `9` | Highest rendered zoom level of the map view (5–10). Each level less renders about four times faster. |
 | `FMR_DOWNLOAD_HEADLESS` | `true` | Download a newer headless server for saves newer than the one in the image; `false` never contacts factorio.com. |
+| `FMR_MOD_PORTAL_USER`, `FMR_MOD_PORTAL_TOKEN` | – | Optional: your Factorio user name and token, to download missing mods from the mod portal. |
 | `PUID` / `PGID` | `1000` | Owner of the data folder; the app runs as this user. |
 
 | Path | Meaning |
 |---|---|
 | `/data` | Rendered map, mods, settings (including the RCON password), fetched saves, a downloaded headless server. |
 | `/saves` | Optional, read-only: a folder with saves, e.g. your server's, for the *Folder* source. |
+| `/mods` | Optional, read-only: your Factorio server's mods folder, for saves with mods. |
 | `/game` | Optional, read-only: a Factorio for Linux, read instead of the headless server in the image. |
 
 The container speaks plain HTTP on port 8080. To reach it from the internet, put it behind a reverse

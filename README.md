@@ -38,6 +38,8 @@ Bugs: [Issues](https://github.com/Tunefish92/FactorioMapRenderer/issues) ·
 * **Markers**: players with their colour, train stops and map tags with their names and icons, vehicles and
   locomotives, rocket silos, cargo landing pads and platform hubs, resource patches with their total amount, enemy
   bases with their spawners and worms.
+* **Mods**: the save is read with the mods it was played with, and their buildings appear with the mods' own names,
+  icons and graphics. Missing mods can be downloaded from the mod portal.
 * **Statistics** per surface: everything produced there since the game started, from the game's production
   statistics, and how many of each building and tree there are.
 * **Tools**: search, layer groups with legends and filters, a chunk grid, shareable links (`#nauvis/9/-120/340`),
@@ -50,8 +52,7 @@ Bugs: [Issues](https://github.com/Tunefish92/FactorioMapRenderer/issues) ·
     the server's version, who is online, the map's age and the evolution per planet, with a console for admins.
 * **Visitors only see the map.** Choosing and refreshing the save needs the admin password.
 
-Made for Factorio 2.0 and 2.1 and tested with a Space Age save of 2.0 in Factorio 2.1. Mods work as long as
-the renderer has them (see [Mods](#mods)).
+Made for Factorio 2.0 and 2.1, tested up to 2.1.28, with and without mods (see [Mods](#mods)).
 
 | Zoomed in: buildings with their icons, click for details | A space platform |
 |---|---|
@@ -95,8 +96,9 @@ services:
       - "8080:8080"
     volumes:
       - ./map-data:/data
-      # Optional, read-only: your Factorio server's saves, for the "Folder" source.
+      # Optional, read-only: your Factorio server's saves, for the "Folder" source, and its mods.
       # - /path/to/factorio/saves:/saves:ro
+      # - /path/to/factorio/mods:/mods:ro
 ```
 
 Open `http://localhost:8080/`, click **Admin login** in the *Save game* tab of the side panel, and choose your save
@@ -164,6 +166,8 @@ Then open the **Docker** tab, click **Add Container** and choose *Factorio-Map-R
 | Data Path | `/mnt/user/appdata/factorio-map-renderer` | The rendered map, mods, settings and fetched saves. |
 | Admin Password | – | **Required**, at least 8 characters, any characters. Unraid passes it on unchanged, so `$` needs no escaping here. |
 | Server Saves | empty | Optional: the saves folder of your Factorio server, for the *Folder* source with the path `/saves`. |
+| Server Mods | empty | Optional: the mods folder of your Factorio server, for saves with mods. |
+| Mod Portal User / Token | empty | Under *Show more settings*. Optional: downloads missing mods, see [Mods](#mods). |
 | Game Folder | empty | Under *Show more settings*. Normally not needed, see [Game data, mods and your own game](#game-data-mods-and-your-own-game). |
 | Download Newer Headless Server | `true` | Under *Show more settings*. `false` never contacts factorio.com. |
 | Max Zoom | `9` | Under *Show more settings*. Lower it to render faster and save disk space. |
@@ -174,8 +178,9 @@ Click **Apply**, then open the map from the container's **WebUI** menu entry and
 
 **With a Factorio server on the same Unraid box**, for example the `factoriotools/factorio` container: set
 **Server Saves** to its saves folder, e.g. `/mnt/user/appdata/factorio/saves`, and in the map choose *Folder* with
-the path `/saves`. With the server's RCON port and password (*Game server (RCON)* in the *Save game* tab) the
-running game is saved before each refresh.
+the path `/saves`. If the server has mods, set **Server Mods** to its mods folder, e.g.
+`/mnt/user/appdata/factorio/mods`. With the server's RCON port and password (*Game server (RCON)* in the *Save game*
+tab) the running game is saved before each refresh.
 
 ### From this repository
 
@@ -219,7 +224,7 @@ save, as they do in the game.
 ## Game data, mods and your own game
 
 The image brings the game's **icons, names, map colours, sprites, ground textures and star map**, exported from
-Factorio 2.1.23 with Space Age, so the map has them out of the box.
+Factorio 2.1.25 with Space Age, so the map has them out of the box.
 
 **Your own game** (optional): mount a Factorio for Linux, the Steam version or the standalone one, read-only at
 `/game` (the folder that contains `bin` and `data`). It then reads the saves instead of the downloaded headless
@@ -228,11 +233,29 @@ data folder and used from then on. A Factorio for Windows or macOS cannot run in
 
 ### Mods
 
-The renderer loads a save with the mods it was played with. Space Age, Quality and Elevated Rails come with the
-game. Mods from the mod portal have to be put into `map-data/mods/` as the zip files the game downloads (copy
-them from your game's or server's `mods` folder). Mods that are missing are left out: their buildings are then
-missing from the map, and the log says which mods those are. Buildings of mods are drawn in their map colours,
-but they have no icons or names unless their game data is exported (mount a game with these mods at `/game`).
+The renderer reads from the save which mods it was played with, in which version and with which startup settings,
+and loads it with them. Space Age, Quality and Elevated Rails come with the game. For mods from the mod portal there
+are three ways; the version the save was played with is taken where one of them has it:
+
+1. **Your server's mods folder**, mounted at `/mods` (read-only is fine). The easiest way when the map runs next to
+   the server: it has exactly the mods of the save.
+2. **`map-data/mods/`**: copy the zip files there from your game's or server's `mods` folder.
+3. **The mod portal**: with your Factorio user name and token set, missing mods are downloaded into `map-data/mods/`.
+   Both are in your game's file `player-data.json` (`service-username` and `service-token`); the token is also on
+   your profile page on factorio.com. Treat it like a password: put it into `admin.env`, not into
+   `docker-compose.yml`. It is only sent to mods.factorio.com.
+
+   ```
+   FMR_MOD_PORTAL_USER=your user name
+   FMR_MOD_PORTAL_TOKEN=your token
+   ```
+
+The names, icons and graphics of the mods come from the mods' own files. Where a mod builds on the game's graphics (a
+recoloured belt or machine), the headless server does not have those: such a building is shown as a box with its icon,
+unless a full game is mounted at `/game`.
+
+A mod that is missing, made for another Factorio version, or lacking a mod it needs is left out, and the map is drawn
+without its buildings. The save's details on the map list it under *Missing mods*; the log says why.
 
 ## Settings
 
@@ -241,12 +264,14 @@ but they have no icons or names unless their game data is exported (mount a game
 | `FMR_ADMIN_PASSWORD` | – | **Required**, at least 8 characters, any characters (see [The admin password](#the-admin-password)). Only admins can choose or refresh the save game. Five wrong passwords block the login for a minute. |
 | `FMR_MAX_ZOOM` | `9` | Highest rendered zoom level of the map view (5–10). 9 is 16 pixels per game tile, 10 is 32; each level less renders about four times faster and needs a quarter of the disk space. The game graphics do not depend on it: the browser draws them at full resolution. |
 | `FMR_DOWNLOAD_HEADLESS` | `true` | For a save newer than the headless server in the image (and the game at `/game`), download a newer one from factorio.com. `false`: never contact factorio.com. |
+| `FMR_MOD_PORTAL_USER`, `FMR_MOD_PORTAL_TOKEN` | – | Optional: your Factorio user name and token, to download a save's missing mods from the mod portal (see [Mods](#mods)). Without them the mod portal is never contacted. |
 | `PUID` / `PGID` | `1000` | Owner of the data folder; the app runs as this user. |
 
 | Path | Meaning |
 |---|---|
 | `/data` | Everything the app keeps: `map/` (the rendered map), `mods/`, `cache/` (settings, fetched saves, the headless server, exported game data), `home/` (with `.ssh`). |
 | `/saves` | Optional: a folder with saves, e.g. your server's, for the *Folder* source. Any other path works as well. |
+| `/mods` | Optional: the mods folder of your Factorio server, for saves with mods. |
 | `/game` | Optional, read-only: a Factorio for Linux. |
 
 **On the internet.** The container speaks plain HTTP on port 8080. Put it behind a reverse proxy that adds HTTPS
@@ -260,9 +285,9 @@ default; the check is a request from the admin's browser to `api.github.com`, an
 
 | Saved by | |
 |---|---|
-| Factorio 2.0 and 2.1, up to **2.1.24** | Tested. Space Age, Quality and Elevated Rails included. |
+| Factorio 2.0 and 2.1, up to **2.1.28** | Tested. Space Age, Quality and Elevated Rails included. |
 | Factorio 1.0 and 1.1 | Read: Factorio brings the save up to date as it loads it, as when you open it in the game. |
-| Newer than 2.1.24 | Most likely works. The map says it is untested: a badge in the status bar and a note in the save's details. |
+| Newer than 2.1.28 | Most likely works. The map says it is untested: a badge in the status bar and a note in the save's details. |
 | Older than 1.0 (0.18, 0.17, …) | Not readable: Factorio 2 loads saves from 1.0 on. Open the save in Factorio 1.1 and save it again. |
 
 The game itself reads the save: the renderer uses a game at least as new as the save, and fetches Factorio's free

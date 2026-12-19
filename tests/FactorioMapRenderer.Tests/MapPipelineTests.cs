@@ -181,6 +181,30 @@ public sealed class MapPipelineTests
         }
     }
 
+    /// <summary>An inserter or splitter can filter by quality alone: such a filter has no item, and once made every render fail.</summary>
+    [Fact]
+    public void Filters_by_quality_alone_are_shown()
+    {
+        string root = TestFiles.TempDirectory();
+        try
+        {
+            string exported = SyntheticExport.Write(Path.Combine(root, "export"));
+            File.AppendAllLines(Path.Combine(exported, "surface-1.txt"),
+            [
+                """P	7	bulk-inserter	{"type":"inserter","friendly":[0,96,145],"w":1,"h":1}""",
+                """E	7	1	8.35	8.35	8.65	8.65	0	8.5	8.5	{"id":9,"filters":["iron-plate",{"quality":"normal","comparator":"="},{"quality":"rare","comparator":">="}]}""",
+            ]);
+            var export = MapExport.Read(exported, SyntheticExport.Header, "test.zip", null);
+            var surface = SurfaceMap.Build(export.Surfaces[0], export, GameData.Empty)!;
+            var inserter = Assert.Single(surface.Inspect, i => i.Name == "Bulk inserter");
+            Assert.Contains(inserter.Details, row => row[0] == "Filters" && row[1] == "Iron plate, Normal quality, ≥ Rare quality");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public void The_terrain_has_the_colour_of_each_tile()
     {

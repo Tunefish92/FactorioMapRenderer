@@ -52,7 +52,7 @@ public sealed class GameData
     /// <summary>The ground texture of a tile, if the game data has one.</summary>
     public TileTexture? Tile(string tile) => _tiles.TryGetValue(tile, out var texture) ? texture : null;
 
-    public string TileFile(string tile) => Path.Combine(Directory, "tiles", tile + ".jpg");
+    public string TileFile(string tile) => FileOf("tiles", tile + ".jpg");
 
     /// <summary>The amounts from which a resource shows its richer pictures, richest first ("stage_counts").</summary>
     public IReadOnlyList<long> ResourceStages(string resource) => _stages.TryGetValue(resource, out var stages) ? stages : [];
@@ -64,7 +64,7 @@ public sealed class GameData
     /// <summary>The solar system as the star map shows it; null without exported game data.</summary>
     public JsonObject? Space { get; private init; }
 
-    public string SpaceFile(string name) => Path.Combine(Directory, "space", name + ".png");
+    public string SpaceFile(string name) => FileOf("space", name + ".png");
 
     /// <summary>
     /// The entity as the game draws it: the key of its image and where that lies around the entity's position. The
@@ -80,7 +80,7 @@ public sealed class GameData
         return null;
     }
 
-    public string SpriteFile(string key) => Path.Combine(Directory, "sprites", key + ".png");
+    public string SpriteFile(string key) => FileOf("sprites", key + ".png");
 
     public string? LogoFile => File.Exists(Path.Combine(Directory, "logo.png")) ? Path.Combine(Directory, "logo.png") : null;
 
@@ -122,7 +122,55 @@ public sealed class GameData
         return null;
     }
 
-    public string IconFile(string key) => Path.Combine(Directory, "icons", key + ".png");
+    public string IconFile(string key) => FileOf("icons", key + ".png");
+
+    // ------------------------------------------------------------------ mods
+
+    /// <summary>The folder of the mods' data laid over this one; its files come first.</summary>
+    private string? _modDirectory;
+
+    /// <summary>A file of the game data: the mods' where they bring it, else the game's.</summary>
+    private string FileOf(string folder, string name) =>
+        _modDirectory is not null && Path.Combine(_modDirectory, folder, name) is var file && File.Exists(file) ? file : Path.Combine(Directory, folder, name);
+
+    /// <summary>Whether something of this kind is in this data, with a name or a picture.</summary>
+    internal bool Has(string kind, string id) => kind == "tile" ? _tiles.ContainsKey(id)
+        : _names.ContainsKey($"{kind}/{id}") || _icons.Contains($"{kind}/{id}") || kind == "entity" && (_sprites.ContainsKey(id) || _entityIcons.ContainsKey(id));
+
+    /// <summary>This data with what mods add to the game or change in it (see <see cref="ModGameData"/>).</summary>
+    internal GameData With(GameData mods)
+    {
+        // what the mods change replaces the game's own
+        static Dictionary<string, T> Merge<T>(Dictionary<string, T> game, Dictionary<string, T> added)
+        {
+            var merged = new Dictionary<string, T>(game, StringComparer.Ordinal);
+            foreach (var (key, value) in added)
+            {
+                merged[key] = value;
+            }
+            return merged;
+        }
+
+        // the mods' planets and routes join the game's on the star map
+        var space = Space?.DeepClone() as JsonObject;
+        foreach (string list in new[] { "locations", "connections" })
+        {
+            if (space?[list] is JsonArray places && mods.Space?[list] is JsonArray added)
+            {
+                foreach (var place in added)
+                {
+                    places.Add(place?.DeepClone());
+                }
+            }
+        }
+        return new GameData(Directory, GameVersion, Chart, Merge(_names, mods._names), _icons.Union(mods._icons).ToHashSet(StringComparer.Ordinal),
+            Merge(_entityIcons, mods._entityIcons), Merge(_sprites, mods._sprites), Merge(_tiles, mods._tiles))
+        {
+            Space = space,
+            _stages = Merge(_stages, mods._stages),
+            _modDirectory = mods.Directory,
+        };
+    }
 
     // ------------------------------------------------------------------ loading
 
@@ -223,10 +271,23 @@ public sealed class GameData
         if (!game.HasGraphics)
             throw new InvalidOperationException($"The Factorio in {game.Directory} has no graphics (a headless server?); icons need the full game.");
         log($"Exporting the game data of Factorio {game.VersionText} into {Path.GetFullPath(target)}");
-        string dumpFile = FactorioRunner.DumpData(game, binary, workDirectory, log);
+        string dumpFile = FactorioRunner.DumpData(game, binary, ModSet.BuiltInOnly(game), workDirectory, log);
         var dump = JsonNode.Parse(File.ReadAllText(dumpFile))!.AsObject();
+        using var files = new GameFiles(game.DataDirectory, []);
+        Write(dump, files, game, target, null, log);
+    }
 
+    /// <summary>
+    /// Writes the names, pictures and colours of these prototypes into <paramref name="target"/>, as <see cref="Load"/>
+    /// reads them: of the whole game, or with a filter only what mods add.
+    /// </summary>
+    internal static void Write(JsonObject dump, GameFiles files, FactorioInstallation game, string target, ModFilter? filter, Action<string> log)
+    {
         var locale = ReadLocale(game.DataDirectory);
+        foreach (var lines in files.ModLocales())
+        {
+            ReadLocale(lines, locale);
+        }
         var names = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var icons = new SortedSet<string>(StringComparer.Ordinal);
         var entityIcons = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -251,6 +312,10 @@ public sealed class GameData
                 string? kind = item ? "item" : IconKinds.GetValueOrDefault(type) ?? (entity ? "entity" : null);
                 if (kind is null)
                     continue;
+                if (filter?.Wants(kind, id, prototype) == false)
+                {
+                    continue;
+                }
                 string key = $"{kind}/{id}";
                 if (item && prototype["place_result"] is JsonValue place && (string?)place is { Length: > 0 } placed)
                     placedBy.TryAdd(placed, key);
@@ -261,7 +326,7 @@ public sealed class GameData
 
                 if (icons.Contains(key) || !HasIcon(prototype))
                     continue;
-                using var bitmap = RenderIcon(prototype, game.DataDirectory, cache);
+                using var bitmap = RenderIcon(prototype, files, filter?.Known, cache);
                 if (bitmap is null)
                     continue;
                 string file = Path.Combine(iconDirectory, kind, id + ".png");
@@ -281,13 +346,13 @@ public sealed class GameData
         string spriteDirectory = Path.Combine(target, "sprites");
         if (System.IO.Directory.Exists(spriteDirectory))
             System.IO.Directory.Delete(spriteDirectory, recursive: true);
-        var sprites = SpriteExport.Export(dump, game.DataDirectory, spriteDirectory, log);
+        var sprites = SpriteExport.Export(dump, files, spriteDirectory, filter, log);
         string tileDirectory = Path.Combine(target, "tiles");
         if (System.IO.Directory.Exists(tileDirectory))
             System.IO.Directory.Delete(tileDirectory, recursive: true);
-        var tiles = SpriteExport.ExportTiles(dump, game.DataDirectory, tileDirectory, log);
+        var tiles = SpriteExport.ExportTiles(dump, files, tileDirectory, filter, log);
 
-        var space = ExportSpace(dump, game.DataDirectory, Path.Combine(target, "space"), locale, log);
+        var space = ExportSpace(dump, files, game.DataDirectory, Path.Combine(target, "space"), locale, filter, log);
 
         string logo = Path.Combine(game.DataDirectory, "core", "graphics", "factorio-icon.png");
         if (File.Exists(logo))
@@ -320,7 +385,8 @@ public sealed class GameData
     /// The star map: every planet and space location with its place (distance from the sun and direction, as the game
     /// gives them), size and picture, the routes between them, the sun and the pictures of platforms.
     /// </summary>
-    private static JsonObject ExportSpace(JsonObject dump, string dataDirectory, string directory, Dictionary<string, string> locale, Action<string> log)
+    private static JsonObject ExportSpace(JsonObject dump, GameFiles files, string dataDirectory, string directory, Dictionary<string, string> locale, ModFilter? filter,
+        Action<string> log)
     {
         if (System.IO.Directory.Exists(directory))
             System.IO.Directory.Delete(directory, recursive: true);
@@ -330,12 +396,14 @@ public sealed class GameData
             {
                 if (node is not JsonObject p || (string?)p["starmap_icon"] is not { } picture)
                     continue;
+                if (filter?.Known.Has("space-location", name) == true)
+                    continue;
                 // a globe from the texture the game wraps around the planet, where there is one; else the star map's picture
                 string target = Path.Combine(directory, name + ".png");
                 bool globe = System.IO.Directory.EnumerateDirectories(dataDirectory)
                     .Select(mod => Path.Combine(mod, "graphics", "space", name + ".png"))
                     .FirstOrDefault(File.Exists) is { } texture && PlanetRenderer.Render(texture, target);
-                if (!globe && !SpriteExport.CopyPicture(picture, dataDirectory, target))
+                if (!globe && !SpriteExport.CopyPicture(picture, files, target))
                     continue;
                 locations.Add(new JsonObject
                 {
@@ -347,12 +415,14 @@ public sealed class GameData
                 });
             }
         var connections = new JsonArray();
+        var knownRoutes = (filter?.Known.Space?["connections"] as JsonArray ?? []).Select(c => (string?)c?["name"]).ToHashSet();
         foreach (var (name, node) in dump["space-connection"] as JsonObject ?? [])
-            if (node is JsonObject c)
+            if (node is JsonObject c && !knownRoutes.Contains(name))
                 connections.Add(new JsonObject { ["name"] = name, ["from"] = (string?)c["from"], ["to"] = (string?)c["to"], ["length"] = (double?)c["length"] ?? 0 });
         var sprites = dump["utility-sprites"]?["default"];
         foreach (string sprite in new[] { "starmap_star", "starmap_platform_stopped", "starmap_platform_moving" })
-            SpriteExport.ExportPicture(sprites?[sprite], dataDirectory, Path.Combine(directory, sprite + ".png"));
+            if (filter is null)
+                SpriteExport.ExportPicture(sprites?[sprite], files, Path.Combine(directory, sprite + ".png"));
         log($"  star map with {locations.Count} places and {connections.Count} routes");
         return new JsonObject { ["locations"] = locations, ["connections"] = connections };
     }
@@ -368,23 +438,33 @@ public sealed class GameData
         foreach (string file in System.IO.Directory.EnumerateFiles(dataDirectory, "*.cfg", SearchOption.AllDirectories)
                      .Where(f => f.Replace('\\', '/').Contains("/locale/en/", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
         {
-            string section = "";
-            foreach (string raw in File.ReadLines(file))
-            {
-                string line = raw.Trim();
-                if (line.Length == 0 || line[0] is ';' or '#')
-                    continue;
-                if (line[0] == '[' && line[^1] == ']')
-                {
-                    section = line[1..^1];
-                    continue;
-                }
-                int eq = line.IndexOf('=');
-                if (eq > 0)
-                    result[section.Length > 0 ? $"{section}.{line[..eq]}" : line[..eq]] = line[(eq + 1)..];
-            }
+            ReadLocale(File.ReadLines(file), result);
         }
         return result;
+    }
+
+    /// <summary>Adds the texts of one locale file ("[section]" and "key=text" lines) to what was read before.</summary>
+    private static void ReadLocale(IEnumerable<string> lines, Dictionary<string, string> into)
+    {
+        string section = "";
+        foreach (string raw in lines)
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line[0] is ';' or '#')
+            {
+                continue;
+            }
+            if (line[0] == '[' && line[^1] == ']')
+            {
+                section = line[1..^1];
+                continue;
+            }
+            int eq = line.IndexOf('=');
+            if (eq > 0)
+            {
+                into[section.Length > 0 ? $"{section}.{line[..eq]}" : line[..eq]] = line[(eq + 1)..];
+            }
+        }
     }
 
     private static readonly Regex Reference = new(@"__(ITEM|ENTITY|FLUID|TILE|SPACE_LOCATION|RECIPE|TECHNOLOGY)__([^_]+(?:_[^_]+)*)__", RegexOptions.Compiled);
@@ -419,7 +499,8 @@ public sealed class GameData
     /// is taken. "icons" are layers, each with its own size, scale, shift and tint, drawn over each other the
     /// way the game does: the default scale fills the icon, a scale of 0.5 half of it.
     /// </summary>
-    private static SKBitmap? RenderIcon(JsonObject prototype, string dataDirectory, Dictionary<string, SKBitmap?> cache)
+    /// <param name="known">Game data whose icons stand in for the game's own files where those are not there.</param>
+    private static SKBitmap? RenderIcon(JsonObject prototype, GameFiles files, GameData? known, Dictionary<string, SKBitmap?> cache)
     {
         var layers = prototype["icons"] is JsonArray array
             ? array.OfType<JsonObject>().ToList()
@@ -430,7 +511,7 @@ public sealed class GameData
         bool drawn = false;
         foreach (var layer in layers)
         {
-            if ((string?)layer["icon"] is not { } path || Load(path, dataDirectory, cache) is not { } image)
+            if ((string?)layer["icon"] is not { } path || Load(path, files, known, cache) is not { } image)
                 continue;
             int size = layer["icon_size"] is { } s ? (int)(double)s : prototype["icon_size"] is { } ps ? (int)(double)ps : 64;
             size = Math.Min(size, Math.Min(image.Width, image.Height));
@@ -459,14 +540,20 @@ public sealed class GameData
         return null;
     }
 
-    /// <summary>"__base__/graphics/icons/x.png" → data/base/graphics/icons/x.png</summary>
-    private static SKBitmap? Load(string path, string dataDirectory, Dictionary<string, SKBitmap?> cache)
+    /// <summary>The picture of "__base__/graphics/icons/x.png", from the game's or mod's files, else the exported icon "x".</summary>
+    private static SKBitmap? Load(string path, GameFiles files, GameData? known, Dictionary<string, SKBitmap?> cache)
     {
         if (cache.TryGetValue(path, out var cached))
+        {
             return cached;
-        var m = Regex.Match(path, "^__([^_/]+(?:[_-][^_/]+)*)__/(.+)$");
-        string file = m.Success ? Path.Combine(dataDirectory, m.Groups[1].Value, m.Groups[2].Value) : Path.Combine(dataDirectory, path);
-        var bitmap = File.Exists(file) ? SKBitmap.Decode(file) : null;
+        }
+        var bitmap = files.Decode(path);
+        if (bitmap is null && known is not null)
+        {
+            string name = Path.GetFileNameWithoutExtension(path);
+            string? key = new[] { "item", "fluid", "entity", "virtual-signal", "recipe" }.Select(kind => $"{kind}/{name}").FirstOrDefault(known._icons.Contains);
+            bitmap = key is not null && File.Exists(known.IconFile(key)) ? SKBitmap.Decode(known.IconFile(key)) : null;
+        }
         cache[path] = bitmap;
         return bitmap;
     }

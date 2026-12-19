@@ -18,6 +18,7 @@
 # Optional mounts:
 #   /game       a Factorio installation for Linux (Steam or standalone), read-only. Reads the saves
 #               instead of the headless server in the image, and gives the map its own icons and names.
+#   /mods       e.g. the mods folder of a Factorio server: used besides mods/ in the data folder.
 #   /saves      e.g. the saves folder of a Factorio server, for the "Folder" source.
 set -e
 
@@ -41,6 +42,9 @@ run_app() {
         set -- "$@" --game /game
     elif [ -f /app/factorio/data/base/info.json ]; then
         set -- "$@" --game /app/factorio
+    fi
+    if [ -d /mods ]; then
+        set -- "$@" --mods /mods
     fi
     case "$FMR_DOWNLOAD_HEADLESS" in
         1|true|TRUE|yes) set -- "$@" --download-headless ;;

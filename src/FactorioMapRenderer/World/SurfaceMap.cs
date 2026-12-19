@@ -422,9 +422,42 @@ public sealed class SurfaceMap
             icons.Add(m);
         if (d.TryGetProperty("filters", out var filters) && filters.ValueKind == JsonValueKind.Array)
             foreach (var f in filters.EnumerateArray())
-                if (f.ValueKind == JsonValueKind.String && (game.IconKey("item", f.GetString()!) ?? game.IconKey("fluid", f.GetString()!)) is { } i)
+                if (FilterIcon(f, game) is { } i)
                     icons.Add(i);
         return icons;
+    }
+
+    /// <summary>The icon of a filter: its item or fluid, or the quality where it filters by quality alone.</summary>
+    private static string? FilterIcon(JsonElement filter, GameData game)
+    {
+        if (filter.ValueKind == JsonValueKind.String)
+        {
+            string name = filter.GetString()!;
+            return game.IconKey("item", name) ?? game.IconKey("fluid", name);
+        }
+        return MapExport.Str(filter, "quality") is { } quality ? game.IconKey("quality", quality) : null;
+    }
+
+    /// <summary>A filter in words: the item's name, or "≥ Rare quality" for {quality, comparator} without an item.</summary>
+    private static string FilterText(JsonElement filter, GameData game)
+    {
+        if (filter.ValueKind == JsonValueKind.String)
+        {
+            return game.Name("item", filter.GetString()!);
+        }
+        if (MapExport.Str(filter, "quality") is not { } quality)
+        {
+            return "Any item";
+        }
+        string comparator = MapExport.Str(filter, "comparator") switch
+        {
+            null or "=" => "",
+            ">=" => "≥ ",
+            "<=" => "≤ ",
+            "!=" => "≠ ",
+            var other => other + " ",
+        };
+        return $"{comparator}{game.Name("quality", quality)} quality";
     }
 
     /// <summary>The icon of each module in a machine or beacon, as often as it is there.</summary>
@@ -453,7 +486,7 @@ public sealed class SurfaceMap
         if (d.TryGetProperty("modules", out var modules) && modules.ValueKind == JsonValueKind.Array)
             rows.Add(["Modules", string.Join(", ", modules.EnumerateArray().Select(m => $"{m[1].GetDouble():N0} × {game.Name("item", m[0].GetString() ?? "")}"))]);
         if (d.TryGetProperty("filters", out var filters) && filters.ValueKind == JsonValueKind.Array)
-            rows.Add(["Filters", string.Join(", ", filters.EnumerateArray().Select(f => game.Name("item", f.GetString() ?? "")))]);
+            rows.Add(["Filters", string.Join(", ", filters.EnumerateArray().Select(f => FilterText(f, game)))]);
         if (MapExport.Str(d, "status") is { } status)
             rows.Add(["Status", GameData.Readable(status)]);
         if (MapExport.Str(d, "quality") is { } quality)

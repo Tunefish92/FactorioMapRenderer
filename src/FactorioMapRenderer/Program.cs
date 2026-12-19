@@ -29,7 +29,10 @@ internal static class Program
                                     (default: found in the usual Steam folders or in ./basegame)
               --download-headless   Without a game that can load the save, download Factorio's free headless
                                     server from factorio.com into the cache
-              --mods <dir>          Mods from the mod portal (zip files) that the save uses
+              --mods <dir>          Mods from the mod portal (zip files) that the save uses; can be given several
+                                    times. With the environment variables FMR_MOD_PORTAL_USER and
+                                    FMR_MOD_PORTAL_TOKEN (a Factorio account's, from the game's player-data.json)
+                                    missing mods are downloaded into the first one
               --timeout <minutes>   How long Factorio may take to read a save (default: 30)
 
         Game data (names, icons and the map view's colours):
@@ -56,7 +59,9 @@ internal static class Program
         public int MaxZoom { get; set; } = 9;
         public string? GameDirectory { get; set; }
         public bool DownloadHeadless { get; set; }
-        public string? ModsDirectory { get; set; }
+        public List<string> ModsDirectories { get; } = [];
+        public string? PortalUser { get; } = Setting("FMR_MOD_PORTAL_USER");
+        public string? PortalToken { get; } = Setting("FMR_MOD_PORTAL_TOKEN");
         public TimeSpan Timeout { get; set; } = TimeSpan.FromMinutes(30);
         public string CacheDirectory { get; set; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FactorioMapRenderer");
@@ -64,8 +69,11 @@ internal static class Program
         public bool ExportGameData { get; set; }
         public int? ServePort { get; set; }
         public string Bind { get; set; } = MapServer.Localhost;
-        public string? AdminPassword { get; set; } = Environment.GetEnvironmentVariable("FMR_ADMIN_PASSWORD") is { Length: > 0 } password ? password : null;
+        public string? AdminPassword { get; set; } = Setting("FMR_ADMIN_PASSWORD");
         public bool Help { get; set; }
+
+        /// <summary>An environment variable; null also when it is empty, as compose files and templates pass unset ones.</summary>
+        private static string? Setting(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
     }
 
     private static int Main(string[] args)
@@ -126,7 +134,7 @@ internal static class Program
                     o.DownloadHeadless = true;
                     break;
                 case "--mods":
-                    o.ModsDirectory = Path.GetFullPath(Next());
+                    o.ModsDirectories.Add(Path.GetFullPath(Next()));
                     break;
                 case "--timeout":
                     o.Timeout = int.TryParse(Next(), out int minutes) && minutes is >= 1 and <= 600
@@ -423,6 +431,35 @@ internal static class Program
         return HeadlessDownloader.EnsureAsync(o.CacheDirectory, header.GameVersion, Console.WriteLine, progress).GetAwaiter().GetResult();
     }
 
+    /// <summary>
+    /// The mods of the save from the mods folders, and from the mod portal when a login for it is set. What is missing is
+    /// said with where to get it.
+    /// </summary>
+    private static ModSet FindMods(Options o, FactorioInstallation factorio, SaveHeader header)
+    {
+        ModPortal? portal = null;
+        if (o is { PortalUser: { } user, PortalToken: { } token })
+        {
+            portal = new ModPortal(user, token, o.ModsDirectories.FirstOrDefault() ?? Path.Combine(o.CacheDirectory, "mods"), Console.WriteLine);
+        }
+        var mods = ModSet.Resolve(factorio, header, o.ModsDirectories,
+            portal is null ? null : (name, version) => portal.FetchAsync(name, version, factorio.Version).GetAwaiter().GetResult());
+        if (mods.Mods.Count > 0)
+        {
+            Console.WriteLine($"  Mods from the mod portal: {string.Join(", ", mods.Mods.Select(m => $"{m.Info.Name} {m.Info.Version}"))}");
+        }
+        foreach (var mod in mods.Missing)
+        {
+            Console.WriteLine($"  Without the mod {mod.Name} {mod.Version}: {mod.Reason}. Its buildings are missing from the map ({ModPortal.Site}/mod/{Uri.EscapeDataString(mod.Name)})");
+        }
+        if (mods.Missing.Count > 0 && portal is null)
+        {
+            string folder = o.ModsDirectories.Count > 0 ? $"put their zip files into {o.ModsDirectories[0]}" : "give a folder with their zip files with --mods";
+            Console.WriteLine($"  To show them, {folder}, or set FMR_MOD_PORTAL_USER and FMR_MOD_PORTAL_TOKEN to have them downloaded.");
+        }
+        return mods;
+    }
+
     /// <param name="progress">Told what is being done and how far along the whole render is, in percent.</param>
     /// <param name="saveName">The save's own file name, shown on the map; by default the file's.</param>
     private static void Render(Options o, string savePath, FactorioInstallation? installed, GameData game, Action<string, int>? progress = null,
@@ -441,10 +478,27 @@ internal static class Program
         string binary = factorio.PrepareBinary(o.CacheDirectory);
         string work = Path.Combine(o.CacheDirectory, "run");
         var sw = Stopwatch.StartNew();
-        string exported = FactorioRunner.Export(factorio, binary, savePath, header, work, o.ModsDirectory, Console.WriteLine,
+        var mods = FindMods(o, factorio, header);
+        string Read(ModSet set) => FactorioRunner.Export(factorio, binary, savePath, set, work, Console.WriteLine,
             (stage, percent) => progress?.Invoke(stage, 5 + percent * 45 / 100), o.Timeout);
+        string exported;
+        try
+        {
+            exported = Read(mods);
+        }
+        catch (FactorioRunException ex) when (mods.Mods.Count > 0 && !ex.TimedOut)
+        {
+            Console.WriteLine($"  Factorio does not run with the save's mods; reading the save without them. {ex.Message}");
+            mods = mods.WithoutPortalMods("Factorio does not run with it");
+            exported = Read(mods);
+        }
         Console.WriteLine($"  Factorio read the map in {sw.Elapsed.TotalSeconds:0.0}s");
 
+        if (mods.Mods.Count > 0)
+        {
+            progress?.Invoke("Reading the mods' graphics", 50);
+            game = ModGameData.Extend(game, factorio, binary, mods, o.CacheDirectory, Console.WriteLine);
+        }
         progress?.Invoke("Finding buildings and resources", 52);
         var export = MapExport.Read(exported, header, saveName ?? Path.GetFileName(savePath), File.GetLastWriteTimeUtc(savePath));
         var surfaces = export.Surfaces.Select(s => SurfaceMap.Build(s, export, game)).OfType<SurfaceMap>()

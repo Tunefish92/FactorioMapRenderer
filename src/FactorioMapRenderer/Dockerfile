@@ -21,7 +21,7 @@ RUN dotnet publish src/FactorioMapRenderer/FactorioMapRenderer.csproj -c Release
 # download and only exists for x86-64; on other machines a game for that machine is mounted at /game instead.
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS factorio
 ARG TARGETARCH
-ARG FACTORIO_VERSION=2.1.23
+ARG FACTORIO_VERSION=2.1.28
 RUN mkdir -p /opt/factorio \
  && if [ "$TARGETARCH" = "amd64" ]; then \
       apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils \

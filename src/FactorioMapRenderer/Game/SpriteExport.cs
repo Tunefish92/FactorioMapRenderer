@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using SkiaSharp;
 
 namespace FactorioMapRenderer.Game;
@@ -77,7 +76,12 @@ internal static class SpriteExport
     ];
 
     /// <summary>Renders every entity's sprites into <paramref name="directory"/>; returns name → variant → box.</summary>
-    public static SortedDictionary<string, SortedDictionary<string, SpriteBox>> Export(JsonObject dump, string dataDirectory, string directory, Action<string> log)
+    /// <param name="filter">
+    /// Only what mods add. Such an entity needs every picture it is made of: many mods tint or extend the game's own
+    /// pictures, which the headless server does not have, and half a machine looks worse than its box with its icon.
+    /// </param>
+    public static SortedDictionary<string, SortedDictionary<string, SpriteBox>> Export(JsonObject dump, GameFiles files, string directory, ModFilter? filter,
+        Action<string> log)
     {
         var result = new SortedDictionary<string, SortedDictionary<string, SpriteBox>>(StringComparer.Ordinal);
         var images = new Dictionary<string, SKBitmap?>(StringComparer.Ordinal);
@@ -92,9 +96,13 @@ internal static class SpriteExport
                     continue;
                 if (prototype.ContainsKey("stack_size"))
                     continue;
+                if (filter?.Wants("entity", name, prototype) == false)
+                    continue;
                 try
                 {
                     var variants = Variants(type, prototype);
+                    if (filter is not null && variants.SelectMany(v => v.Layers).Any(l => !IsEmpty(l.File) && Load(l.File, files, images) is null))
+                        continue;
                     var boxes = new SortedDictionary<string, SpriteBox>(StringComparer.Ordinal);
                     string? previous = null;
                     foreach (var (key, layers) in variants)
@@ -107,7 +115,7 @@ internal static class SpriteExport
                             continue;
                         if (key == "0")
                             previous = signature;
-                        if (Render(layers, dataDirectory, images, Path.Combine(directory, name, key + ".png")) is { } box)
+                        if (Render(layers, files, images, Path.Combine(directory, name, key + ".png")) is { } box)
                             boxes[key] = box;
                     }
                     if (boxes.Count > 0)
@@ -126,19 +134,19 @@ internal static class SpriteExport
     }
 
     /// <summary>The ground textures of every tile, at 64 px per tile, into <paramref name="directory"/>.</summary>
-    public static SortedDictionary<string, TileTexture> ExportTiles(JsonObject dump, string dataDirectory, string directory, Action<string> log)
+    public static SortedDictionary<string, TileTexture> ExportTiles(JsonObject dump, GameFiles files, string directory, ModFilter? filter, Action<string> log)
     {
         var result = new SortedDictionary<string, TileTexture>(StringComparer.Ordinal);
         var images = new Dictionary<string, SKBitmap?>(StringComparer.Ordinal);
         foreach (var (name, node) in dump["tile"] as JsonObject ?? [])
         {
-            if (node?["variants"] is not JsonObject variants)
+            if (node?["variants"] is not JsonObject variants || filter?.Wants("tile", name, node) == false)
                 continue;
             // opaque ground, so JPEG: a tenth of the size at the same look
             string target = System.IO.Path.Combine(directory, name + ".jpg");
             // a texture that repeats over the ground (concrete, landfill, …)
             if (variants["material_background"] is JsonObject material && (string?)material["picture"] is { } picture
-                && Load(picture, dataDirectory, images) is { } texture)
+                && Load(picture, files, images) is { } texture)
             {
                 float scale = material["scale"] is { } sc ? (float)(double)sc : 1;
                 int w = Math.Max(1, (int)Math.Round(texture.Width * scale / 32)), h = Math.Max(1, (int)Math.Round(texture.Height * scale / 32));
@@ -149,7 +157,7 @@ internal static class SpriteExport
             // variants of one tile in a row (grass, sand, water, platform foundation, …)
             var main = (variants["main"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
             var single = main.FirstOrDefault(m => m["size"] is null || (double)m["size"]! == 1) ?? main.FirstOrDefault();
-            if (single is null || (string?)single["picture"] is not { } file || Load(file, dataDirectory, images) is not { } strip)
+            if (single is null || (string?)single["picture"] is not { } file || Load(file, files, images) is not { } strip)
                 continue;
             float cellScale = single["scale"] is { } cs ? (float)(double)cs : 1;
             int cell = (int)Math.Round(32 / cellScale);
@@ -183,7 +191,7 @@ internal static class SpriteExport
     /// Draws one picture (a utility sprite such as the sun of the star map) at its own resolution into
     /// <paramref name="target"/>; returns its size in pixels, or null if there is none.
     /// </summary>
-    public static (int Width, int Height)? ExportPicture(JsonNode? node, string dataDirectory, string target)
+    public static (int Width, int Height)? ExportPicture(JsonNode? node, GameFiles files, string target)
     {
         var layers = Layers(node, 0);
         if (layers.Count == 0)
@@ -192,19 +200,19 @@ internal static class SpriteExport
         float factor = 32f / PixelsPerTile / Math.Max(layers.Min(l => l.Scale), 0.01f);
         layers = layers.Select(l => l with { Scale = l.Scale * factor }).ToList();
         var images = new Dictionary<string, SKBitmap?>(StringComparer.Ordinal);
-        var box = Render(layers, dataDirectory, images, target);
+        var box = Render(layers, files, images, target);
         foreach (var image in images.Values)
             image?.Dispose();
         return box is { } b ? ((int)Math.Round(b.Width * PixelsPerTile), (int)Math.Round(b.Height * PixelsPerTile)) : null;
     }
 
     /// <summary>A picture file as it is, e.g. a planet in the star map (512 px).</summary>
-    public static bool CopyPicture(string path, string dataDirectory, string target)
+    public static bool CopyPicture(string path, GameFiles files, string target)
     {
         var images = new Dictionary<string, SKBitmap?>(StringComparer.Ordinal);
         try
         {
-            if (Load(path, dataDirectory, images) is not { } image)
+            if (Load(path, files, images) is not { } image)
                 return false;
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
             using var stream = File.Create(target);
@@ -267,7 +275,16 @@ internal static class SpriteExport
                 // a picture per orientation ("west_to_east" …), in variations, each over its lower part
                 if (p["orientations"] is JsonObject orientations)
                     foreach (var (orientation, o) in orientations)
-                        if (o?["pictures"] is JsonArray sides)
+                        // crater cliffs have their variations side by side in one sheet
+                        if (o?["pictures"] is JsonObject sheet)
+                        {
+                            int count = (sheet["layers"]?[0] ?? sheet)["variation_count"] is { } vc ? (int)(double)vc : 1;
+                            for (int v = 0; v < Math.Min(count, Variations); v++)
+                            {
+                                variants.Add(($"{orientation}-v{v}", [.. Layers(o["pictures_lower"], 0, frame: v), .. Layers(sheet, 0, frame: v)]));
+                            }
+                        }
+                        else if (o?["pictures"] is JsonArray sides)
                             for (int v = 0; v < Math.Min(sides.Count, Variations); v++)
                                 variants.Add(($"{orientation}-v{v}", Layers((o["pictures_lower"] as JsonArray)?.ElementAtOrDefault(v), 0)
                                     .Concat(Layers(sides[v], 0)).ToList()));
@@ -537,7 +554,7 @@ internal static class SpriteExport
     private static bool Bool(JsonObject o, string key) => o[key] is JsonValue v && v.TryGetValue(out bool b) && b;
 
     /// <summary>Draws the layers into one image around the entity's position; returns where it lies.</summary>
-    private static SpriteBox? Render(List<Layer> layers, string dataDirectory, Dictionary<string, SKBitmap?> images, string target)
+    private static SpriteBox? Render(List<Layer> layers, GameFiles files, Dictionary<string, SKBitmap?> images, string target)
     {
         // each layer's rectangle in tiles around the position
         var boxes = layers.Select(l =>
@@ -566,7 +583,7 @@ internal static class SpriteExport
         for (int i = 0; i < layers.Count; i++)
         {
             var l = layers[i];
-            if (Load(l.File, dataDirectory, images) is not { } source)
+            if (Load(l.File, files, images) is not { } source)
                 continue;
             var src = SKRect.Create(l.X, l.Y, l.Width, l.Height);
             if (src.Right > source.Width || src.Bottom > source.Height)
@@ -594,7 +611,11 @@ internal static class SpriteExport
     /// <summary>Sheets are large (up to 4096 px square); only the last few are kept decoded.</summary>
     private const int CachedImages = 12;
 
-    private static SKBitmap? Load(string path, string dataDirectory, Dictionary<string, SKBitmap?> cache)
+    /// <summary>The game's 1 × 1 px placeholder, for parts that are not drawn.</summary>
+    private static bool IsEmpty(string path) => path.EndsWith("/empty.png", StringComparison.Ordinal);
+
+    /// <summary>A sheet, decoded or from the last few; null when the file is not there.</summary>
+    private static SKBitmap? Load(string path, GameFiles files, Dictionary<string, SKBitmap?> cache)
     {
         if (cache.TryGetValue(path, out var cached))
             return cached;
@@ -604,9 +625,7 @@ internal static class SpriteExport
                 image?.Dispose();
             cache.Clear();
         }
-        var m = Regex.Match(path, "^__([^/]+?)__/(.+)$");
-        string file = m.Success ? System.IO.Path.Combine(dataDirectory, m.Groups[1].Value, m.Groups[2].Value) : System.IO.Path.Combine(dataDirectory, path);
-        var bitmap = File.Exists(file) ? SKBitmap.Decode(file) : null;
+        var bitmap = files.Decode(path);
         cache[path] = bitmap;
         return bitmap;
     }

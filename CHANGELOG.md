@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 – 2026-12-19
+
+* Fixed: a save with an inserter or splitter that filters by quality alone, without an item, could not be rendered at
+  all ("requires an element of type 'String'"). Such filters are now shown, e.g. "≥ Rare quality".
+* Mods: the buildings of a save's mods appear with the mods' own names, icons and graphics instead of as nameless
+  boxes. The save is loaded with the versions and startup settings it was played with.
+* Mods can come straight from your Factorio server's mods folder: mount it at `/mods` (Unraid: *Server Mods*). Or have
+  missing mods downloaded from the mod portal with your Factorio user name and token (`FMR_MOD_PORTAL_USER`,
+  `FMR_MOD_PORTAL_TOKEN`). Putting the zip files into `map-data/mods/` works as before.
+* Fixed: a mod in the mods folder that is made for another Factorio version, lacks a mod it needs, or is broken made
+  the whole map fail. The map is now drawn without it, and the save's details list it under "Missing mods".
+* Factorio 2.1.28: saves up to this version are tested, and the image brings its headless server, so they are read
+  without downloading anything.
+* Vulcanus' crater cliffs are drawn in the game's graphics, and the bundled graphics are now from Factorio 2.1.25.
+
 ## 0.1.3 – 2026-10-31
 
 * Smoother zooming: the map no longer makes the browser lay out the page again for every tile layer and every label

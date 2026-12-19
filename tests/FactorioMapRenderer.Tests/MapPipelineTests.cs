@@ -146,7 +146,7 @@ public sealed class MapPipelineTests
                 grass.Encode(file, SkiaSharp.SKEncodedImageFormat.Jpeg, 90);
             }
             File.WriteAllText(Path.Combine(data, "gamedata.json"), """
-                {"format":2,"gameVersion":"2.1.23","chart":{},"names":{},"icons":[],"entityIcons":{},
+                {"format":3,"gameVersion":"2.1.23","chart":{},"names":{},"icons":[],"entityIcons":{},
                  "sprites":{"assembling-machine-1":{"0":[-1.5,-1.5,3,3]}},"tiles":{"grass-1":[0,2,1,1]},"stages":{},
                  "space":{"locations":[],"connections":[]}}
                 """);
@@ -174,6 +174,77 @@ public sealed class MapPipelineTests
             string page = File.ReadAllText(Path.Combine(output, "surfaces", "1.js"));
             Assert.Contains("\"closeUp\"", page);
             Assert.Contains("sprites/assembling-machine-1/0.png", page);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Belts, heat pipes, machines and reactors are drawn by what the export says they are connected to.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Connected_entities_are_drawn_connected(bool platform)
+    {
+        string root = TestFiles.TempDirectory();
+        try
+        {
+            string data = Path.Combine(root, "gamedata");
+            Directory.CreateDirectory(data);
+            File.WriteAllText(Path.Combine(data, "gamedata.json"), """
+                {"format":3,"gameVersion":"2.1.25","chart":{},"names":{},"icons":[],"entityIcons":{},
+                 "sprites":{"fast-transport-belt":{"0":[-1,-1,2,2],"4":[-1,-1,2,2],"curve-3-0":[-1,-1,2,2],"start-3":[-1,-1,2,2],"end-0":[-1,-1,2,2]},
+                            "splitter":{"0":[-1,-1,2,2],"end-0":[-1,-1,2,2]},
+                            "heat-pipe":{"pipe-0-v0":[-0.5,-0.5,1,1],"pipe-5-v0":[-0.5,-0.5,1,1]},
+                            "chemical-plant":{"0":[-1.5,-1.5,3,3],"port-2-2":[-0.5,-0.5,1,1],"cover-2":[-0.5,-0.5,1,1]},
+                            "stone-wall":{"wall-0-v0":[-0.5,-0.5,1,1],"wall-6-v0":[-0.5,-0.5,1,1],"gate-1":[-0.5,-0.5,1,1],"filling-v0":[-0.4,-0.4,0.8,0.8]}},
+                 "tiles":{},"stages":{},"space":{"locations":[],"connections":[]}}
+                """);
+            string exported = SyntheticExport.Write(Path.Combine(root, "export"));
+            string surfaceFile = Path.Combine(exported, "surface-1.txt");
+            if (platform)
+                File.WriteAllText(surfaceFile, File.ReadAllText(surfaceFile).Replace("\"planet\":\"nauvis\"", "\"platform\":\"Transport\"", StringComparison.Ordinal));
+            // enough of them that every variation is asked for, where the game data only has the first
+            File.AppendAllLines(surfaceFile, Enumerable.Range(0, 12).Select(i => FormattableString.Invariant($"E\t9\t1\t{i + 0.1}\t28.1\t{i + 0.9}\t28.9\t0\t{i + 0.5}\t28.5\t\tm5"))
+                .Prepend("""P	9	heat-pipe	{"type":"heat-pipe","w":1,"h":1}"""));
+            File.AppendAllLines(surfaceFile,
+            [
+                """P	7	fast-transport-belt	{"type":"transport-belt","w":1,"h":1}""",
+                "E\t7\t1\t8.1\t8.1\t8.9\t8.9\t4\t8.5\t8.5\t\ts",
+                "E\t7\t1\t9.1\t8.1\t9.9\t8.9\t0\t9.5\t8.5\t\tc3 e",
+                """P	8	splitter	{"type":"splitter","w":2,"h":1}""",
+                "E\t8\t1\t20.1\t8.1\t21.9\t8.9\t0\t21\t8.5\t{\"id\":3}\te1",
+                "E\t9\t1\t24.1\t8.1\t24.9\t8.9\t0\t24.5\t8.5\t\tm5",
+                """P	10	chemical-plant	{"type":"assembling-machine","w":3,"h":3}""",
+                "E\t10\t1\t26.1\t8.1\t28.9\t10.9\t0\t27.5\t9.5\t{\"id\":4}\tp2:-1:2:1:1 p2:1:2:0:2",
+                """P	11	stone-wall	{"type":"wall","w":1,"h":1}""",
+                "E\t11\t1\t2.1\t20.1\t2.9\t20.9\t0\t2.5\t20.5\t\tm6",
+                "E\t11\t1\t3.1\t20.1\t3.9\t20.9\t0\t3.5\t20.5\t\tm12 g2",
+                "E\t11\t1\t2.1\t21.1\t2.9\t21.9\t0\t2.5\t21.5\t\tm3",
+                "E\t11\t1\t3.1\t21.1\t3.9\t21.9\t0\t3.5\t21.5\t\tm9",
+            ]);
+            var export = MapExport.Read(exported, SyntheticExport.Header, "test.zip", null);
+            var surface = SurfaceMap.Build(export.Surfaces[0], export, GameData.Load(data, _ => { })!)!;
+            var sprites = surface.Raster[Layers.Graphics].Where(s => s.Kind == ShapeKind.Sprite)
+                .Select(s => (s.Icon, (s.X1 + s.X2) / 2, (s.Y1 + s.Y2) / 2)).ToList();
+
+            // a belt that starts in the open, and the next one curving to the north, where it ends
+            Assert.Contains(("fast-transport-belt/4", 8.5f, 8.5f), sprites);
+            Assert.Contains(("fast-transport-belt/start-3", 7.5f, 8.5f), sprites);
+            Assert.Contains(("fast-transport-belt/curve-3-0", 9.5f, 8.5f), sprites);
+            Assert.Contains(("fast-transport-belt/end-0", 9.5f, 7.5f), sprites);
+            // only the right side of the splitter leads nowhere
+            Assert.Equal(("splitter/end-0", 21.5f, 7.5f), Assert.Single(sprites, s => s.Icon == "splitter/end-0"));
+            Assert.Contains(("heat-pipe/pipe-5-v0", 24.5f, 8.5f), sprites);
+            Assert.Equal(13, sprites.Count(s => s.Icon == "heat-pipe/pipe-5-v0"));
+            // a cover on the open connection only, the pipe where the machine has a picture for that fluid box
+            Assert.Equal(("chemical-plant/cover-2", 28.5f, 11.5f), Assert.Single(sprites, s => s.Icon == "chemical-plant/cover-2"));
+            Assert.Equal(("chemical-plant/port-2-2", 28.5f, 11.5f), Assert.Single(sprites, s => s.Icon == "chemical-plant/port-2-2"));
+            // the corner of a square of walls, its filled middle, and a gate to the east
+            Assert.Contains(("stone-wall/wall-6-v0", 2.5f, 20.5f), sprites);
+            Assert.Contains(("stone-wall/gate-1", 3.5f, 20.5f), sprites);
+            Assert.Single(sprites, s => s.Icon == "stone-wall/filling-v0");
         }
         finally
         {

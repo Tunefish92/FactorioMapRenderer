@@ -9,8 +9,9 @@
 --   T  code  name  r  g  b    a tile prototype, with its map colour
 --   P  code  name  json       an entity prototype: type, map colours, size
 --   C  cx  cy  tiles          a charted chunk: 32 x 32 tile codes row by row, runs written as code*count
---   E  proto  force  x1  y1  x2  y2  direction  x  y  [json]
---                             an entity with its bounding box; json holds the details shown on a click
+--   E  proto  force  x1  y1  x2  y2  direction  x  y  [json]  [links]
+--                             an entity with its bounding box; json holds the details shown on a click, links what it
+--                             is connected to, for drawing it (see links_of)
 --   R  proto  x  y  amount    a resource tile
 --   N  proto  x  y            a tree, rock or other neutral obstacle
 --   W  x1  y1  x2  y2         a copper wire between two poles
@@ -23,6 +24,7 @@ local entity_prototypes = (prototypes and prototypes.entity) or game.entity_prot
 
 local OUT = "map-export/"
 local FLUSH_LINES = 4000
+local failed_links = {} -- types whose connections could not be read, logged once each
 
 -- Too many, too short-lived or not on the map: only counted.
 local COUNT_ONLY = {
@@ -193,6 +195,176 @@ local function details_of(entity, type)
   return d
 end
 
+-- ---------------------------------------------------------------- connections
+--
+-- What an entity is connected to, as the game itself sees it, so that belts are drawn with their curves and pipes
+-- with their corners. Parts separated by spaces; sides are 0 north, 1 east, 2 south, 3 west:
+--   m5            connected to the north (1) and south (4): the sides' bits 1, 2, 4, 8 added up (pipes, heat pipes, walls)
+--   g2            the same for the gates next to a wall
+--   c3            a belt that curves: it is fed from the west
+--   s  e          nothing feeds a belt from behind, it leads nowhere; splitters by side: s0 e0 the left, s1 e1 the right
+--   p0:1:-2:1:3   a machine's pipe connection: its side, the tile it leads to, connected or not, its fluid box
+--   h2:1:0:-2     a reactor's heat connection: its number, connected or not, the tile it lies on
+--   f4:2          a fusion reactor's connection: its place, the picture it shows
+
+local SIDES = { [0] = { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }
+local BELTS = { ["transport-belt"] = true, ["underground-belt"] = true, ["splitter"] = true, ["lane-splitter"] = true }
+local WALLS = { ["wall"] = true, ["gate"] = true }
+
+-- The side an offset points to.
+local function side_of(dx, dy)
+  if math.abs(dx) > math.abs(dy) then return dx > 0 and 1 or 3 end
+  return dy > 0 and 2 or 0
+end
+
+local function belt_links(e, type, px, py, into)
+  local around = e.belt_neighbours
+  local f = SIDES[math.floor(e.direction / 4) % 4]
+  -- how far a neighbour lies ahead of this belt, and how far to its right
+  local function place(other)
+    local dx, dy = other.position.x - px, other.position.y - py
+    return dx * f[1] + dy * f[2], dy * f[1] - dx * f[2]
+  end
+  if type == "transport-belt" and e.belt_shape ~= "straight" then
+    for _, other in pairs(around.inputs) do
+      local _, right = place(other)
+      into[#into + 1] = "c" .. side_of(right * -f[2], right * f[1])
+    end
+  end
+  -- a splitter has two lanes of belt side by side, everything else one
+  local lanes = type == "splitter" and { -0.5, 0.5 } or { 0 }
+  for i, lane in ipairs(lanes) do
+    local name = #lanes > 1 and tostring(i - 1) or ""
+    local fed, leads = false, false
+    for _, other in pairs(around.inputs) do
+      local ahead, right = place(other)
+      local reach = other.type == "splitter" and other.direction == e.direction and 0.75 or 0.25
+      if ahead < -0.75 and math.abs(right - lane) <= reach then fed = true end
+    end
+    for _, other in pairs(around.outputs) do
+      local _, right = place(other)
+      -- a splitter reaches over two tiles across its direction
+      if #lanes == 1 or math.abs(right - lane) <= (other.type == "splitter" and 0.75 or 0.25) then leads = true end
+    end
+    local curved = type == "transport-belt" and e.belt_shape ~= "straight"
+    local half = type == "underground-belt" and e.belt_to_ground_type
+    if not fed and not curved and half ~= "output" then into[#into + 1] = "s" .. name end
+    if not leads and half ~= "input" then into[#into + 1] = "e" .. name end
+  end
+end
+
+-- The connections of a fluid box; Factorio 2.1 moved them from entity.fluidbox to the entity.
+local function fluid_connections(e)
+  local boxes = {}
+  if not pcall(function()
+    for i = 1, e.fluids_count do
+      local index = i
+      pcall(function() index = e.get_fluid_box_prototype(i).index end)
+      boxes[#boxes + 1] = { index, e.get_fluid_box_pipe_connections(i) or {} }
+    end
+  end) then
+    boxes = {}
+    for i = 1, #e.fluidbox do
+      local index = i
+      pcall(function() index = e.fluidbox.get_prototype(i).index end)
+      boxes[#boxes + 1] = { index, e.fluidbox.get_pipe_connections(i) }
+    end
+  end
+  return boxes
+end
+
+local function contains(entity, x, y)
+  local box = entity.bounding_box
+  return x > box.left_top.x and x < box.right_bottom.x and y > box.left_top.y and y < box.right_bottom.y
+end
+
+-- The sides of a one-tile entity with one of these neighbours.
+local function sides_towards(neighbours, px, py)
+  local mask = 0
+  for side = 0, 3 do
+    for _, other in pairs(neighbours) do
+      if contains(other, px + SIDES[side][1], py + SIDES[side][2]) then mask = mask + 2 ^ side; break end
+    end
+  end
+  return mask
+end
+
+local function whole_number(v) return string.format("%d", v) end
+
+local function links_of(e, type, px, py, kind)
+  local into = {}
+  if BELTS[type] then
+    belt_links(e, type, px, py, into)
+  elseif WALLS[type] then
+    local ok, around = pcall(function() return e.wall_neighbours end)
+    if not ok then around = e.neighbours end
+    local walls, gates = 0, 0
+    for side, name in pairs({ [0] = "north", "east", "south", "west" }) do
+      local other = around[name]
+      if other and other.type == "gate" then gates = gates + 2 ^ side elseif other then walls = walls + 2 ^ side end
+    end
+    into[1] = "m" .. whole_number(walls)
+    if gates > 0 then into[2] = "g" .. whole_number(gates) end
+  elseif type == "heat-pipe" then
+    into[1] = "m" .. whole_number(sides_towards(e.heat_neighbours, px, py))
+  elseif type == "pipe" or type == "infinity-pipe" then
+    local mask, seen = 0, {}
+    for _, box in pairs(fluid_connections(e)) do
+      for _, c in pairs(box[2]) do
+        local side = side_of(c.target_position.x - c.position.x, c.target_position.y - c.position.y)
+        if c.target and not seen[side] then seen[side] = true; mask = mask + 2 ^ side end
+      end
+    end
+    into[1] = "m" .. whole_number(mask)
+  elseif kind.fluids then
+    for _, box in pairs(fluid_connections(e)) do
+      for _, c in pairs(box[2]) do
+        if c.connection_type == "normal" then
+          local tx, ty = c.target_position.x, c.target_position.y
+          into[#into + 1] = "p" .. side_of(tx - c.position.x, ty - c.position.y) .. ":" .. round(tx - px) .. ":" .. round(ty - py)
+            .. ":" .. (c.target and 1 or 0) .. ":" .. box[1]
+        end
+      end
+    end
+  end
+  if kind.heat then
+    local neighbours = e.heat_neighbours
+    for i, c in ipairs(kind.heat) do
+      local x, y = c.position.x or c.position[1], c.position.y or c.position[2]
+      local step = SIDES[math.floor(c.direction / 4) % 4]
+      local connected = 0
+      for _, other in pairs(neighbours) do
+        if contains(other, px + x + step[1], py + y + step[2]) then connected = 1 end
+      end
+      into[#into + 1] = "h" .. (i - 1) .. ":" .. connected .. ":" .. round(x) .. ":" .. round(y)
+    end
+  end
+  if type == "fusion-reactor" then
+    -- the connections turn with the reactor, the places of their pictures do not
+    local places = kind.connectable
+    local function category(connection) return places[connection].category end
+    for i, c in ipairs(e.neighbour_connectable_connections) do
+      local plasma = string.find(category(i), "plasma", 1, true) ~= nil
+      local frame = plasma and 1 or 0
+      if c.target then
+        frame = frame + 2
+        pcall(function()
+          for k, other in ipairs(c.target.neighbour_connectable_connections) do
+            if other.target == e and math.abs(other.position.x - c.position.x) + math.abs(other.position.y - c.position.y) < 1.1
+              and category(k) ~= category(i) then frame = 4 end
+          end
+        end)
+      end
+      for slot, place in ipairs(places) do
+        local at = place.location.position
+        if math.abs((at.x or at[1]) - (c.position.x - px)) + math.abs((at.y or at[2]) - (c.position.y - py)) < 0.3
+          and place.location.direction == c.direction then into[#into + 1] = "f" .. (slot - 1) .. ":" .. frame end
+      end
+    end
+  end
+  return table.concat(into, " ")
+end
+
 local function export_surface(surface, force, file_index)
   local w = Writer.new("surface-" .. file_index .. ".txt")
   local meta = { name = surface.name, index = surface.index }
@@ -216,6 +388,7 @@ local function export_surface(surface, force, file_index)
 
   local tile_codes, tile_count = {}, 0
   local proto_codes, proto_count = {}, 0
+  local connects = {} -- by entity name: what it can connect to, or false
   local counted = {}
   local get_tile = surface.get_tile
 
@@ -247,6 +420,11 @@ local function export_surface(surface, force, file_index)
       pcall(function() info.w, info.h = p.tile_width, p.tile_height end)
     end
     w:line("P\t" .. code .. "\t" .. name .. "\t" .. to_json(info))
+    local kind = {}
+    pcall(function() kind.fluids = #p.fluidbox_prototypes > 0 or nil end)
+    if info.type == "reactor" then pcall(function() kind.heat = p.heat_buffer_prototype.connections end) end
+    if info.type == "fusion-reactor" then pcall(function() kind.connectable = p.neighbour_connectable.connections end) end
+    connects[name] = (next(kind) or BELTS[info.type] or WALLS[info.type] or info.type == "heat-pipe") and kind or false
     return code
   end
 
@@ -306,6 +484,15 @@ local function export_surface(surface, force, file_index)
             local line = "E\t" .. proto_code(e) .. "\t" .. e.force.index .. "\t" .. round(lt.x) .. "\t" .. round(lt.y) .. "\t"
               .. round(rb.x) .. "\t" .. round(rb.y) .. "\t" .. (e.direction or 0) .. "\t" .. round(px) .. "\t" .. round(py)
             if DETAILED[type] then line = line .. "\t" .. to_json(details_of(e, type)) end
+            if connects[e.name] then
+              -- without its connections an entity is still drawn, only on its own
+              local ok, links = pcall(links_of, e, type, px, py, connects[e.name])
+              if ok and links ~= "" then line = line .. (DETAILED[type] and "\t" or "\t\t") .. links end
+              if not ok and not failed_links[type] then
+                failed_links[type] = true
+                log("No connections of " .. e.name .. ": " .. tostring(links))
+              end
+            end
             w:line(line)
             if type == "electric-pole" then
               pcall(function()

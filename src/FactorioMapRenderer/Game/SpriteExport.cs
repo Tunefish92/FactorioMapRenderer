@@ -75,6 +75,36 @@ internal static class SpriteExport
         "ending_left", "corner_up_left", "straight_horizontal", "t_up", "corner_down_left", "t_left", "t_down", "cross",
     ];
 
+    /// <summary>
+    /// The pictures of heat pipes by their connections, as <see cref="PipeShapes"/>; the game names the corners the
+    /// other way round.
+    /// </summary>
+    private static readonly string[] HeatPipeShapes =
+    [
+        "single", "ending_up", "ending_right", "corner_right_up", "ending_down", "straight_vertical", "corner_right_down", "t_right",
+        "ending_left", "corner_left_up", "straight_horizontal", "t_up", "corner_left_down", "t_left", "t_down", "cross",
+    ];
+
+    /// <summary>
+    /// The pictures of walls by their connections. A wall to the north stands behind this one and reaches up to it on
+    /// its own, so only right, down and left (2, 4, 8) make a difference.
+    /// </summary>
+    private static readonly Dictionary<int, string> WallShapes = new()
+    {
+        [0] = "single", [2] = "ending_right", [4] = "straight_vertical", [6] = "corner_right_down",
+        [8] = "ending_left", [10] = "straight_horizontal", [12] = "corner_left_down", [14] = "t_up",
+    };
+
+    /// <summary>
+    /// The rows of the belt sheet that hold the curves, by the sides a belt comes from and goes to. The prototype can
+    /// name other rows ("east_to_north_index").
+    /// </summary>
+    private static readonly (int From, int To, int Row)[] BeltCurves = [(1, 0, 5), (0, 1, 6), (3, 0, 7), (0, 3, 8), (2, 1, 9), (1, 2, 10), (2, 3, 11), (3, 2, 12)];
+
+    /// <summary>The rows with the end of a belt by the side it lies on: where a belt starts, and where it ends.</summary>
+    private static readonly int[] BeltStarts = [17, 19, 13, 15];
+    private static readonly int[] BeltEnds = [18, 20, 14, 16];
+
     /// <summary>Renders every entity's sprites into <paramref name="directory"/>; returns name → variant → box.</summary>
     /// <param name="filter">
     /// Only what mods add. Such an entity needs every picture it is made of: many mods tint or extend the game's own
@@ -101,11 +131,15 @@ internal static class SpriteExport
                 try
                 {
                     var variants = Variants(type, prototype);
+                    var pieces = Pieces(type, prototype);
+                    // a piece a mod takes from the game is left out, its machine stays
+                    if (filter is not null)
+                        pieces.RemoveAll(v => v.Layers.Any(l => !IsEmpty(l.File) && Load(l.File, files, images) is null));
                     if (filter is not null && variants.SelectMany(v => v.Layers).Any(l => !IsEmpty(l.File) && Load(l.File, files, images) is null))
                         continue;
                     var boxes = new SortedDictionary<string, SpriteBox>(StringComparer.Ordinal);
                     string? previous = null;
-                    foreach (var (key, layers) in variants)
+                    foreach (var (key, layers) in variants.Concat(pieces))
                     {
                         if (layers.Count == 0)
                             continue;
@@ -238,6 +272,8 @@ internal static class SpriteExport
                 int[] rows = [2, 0, 3, 1];
                 for (int d = 0; d < 4; d++)
                     variants.Add((Directions[d], set is null ? [] : Layers(set, d, frame: rows[d] * FrameCount(set))));
+                foreach (var (from, to, row) in BeltCurves)
+                    variants.Add(($"curve-{from}-{to}", BeltRow(p, $"{DirectionNames[from]}_to_{DirectionNames[to]}_index", row)));
                 return variants;
             }
             case "underground-belt" or "loader" or "loader-1x1":
@@ -247,9 +283,13 @@ internal static class SpriteExport
                     variants.Add(($"out-{Directions[d]}", Belt(p, d).Concat(Layers(Find(p, "structure.direction_out"), d)).ToList()));
                 }
                 return variants;
-            case "pipe":
+            case "pipe" or "infinity-pipe":
                 for (int mask = 0; mask < 16; mask++)
                     variants.Add(($"pipe-{mask}", Layers(Find(p, $"pictures.{PipeShapes[mask]}"), 0)));
+                return variants;
+            case "heat-pipe":
+                for (int mask = 0; mask < 16; mask++)
+                    AddVariations(variants, $"pipe-{mask}", Find(p, $"connection_sprites.{HeatPipeShapes[mask]}"));
                 return variants;
             case "gate":
                 for (int d = 0; d < 4; d++)
@@ -326,7 +366,8 @@ internal static class SpriteExport
                 return variants;
             }
             case "wall":
-                variants.Add(("0", Layers(Find(p, "pictures.single"), 0)));
+                foreach (var (mask, shape) in WallShapes)
+                    AddVariations(variants, $"wall-{mask}", Find(p, $"pictures.{shape}"));
                 return variants;
             case "resource":
             {
@@ -382,6 +423,90 @@ internal static class SpriteExport
         if (Find(p, "platform_graphics_set.picture") is { } platform)
             variants.Add((PlatformVariant, Layers(platform, 0)));
         return variants;
+    }
+
+    /// <summary>
+    /// Adds a picture in the first <see cref="Variations"/> of its variations, as "{key}-v{n}": a list of pictures, or
+    /// one sheet with all of them.
+    /// </summary>
+    private static void AddVariations(List<(string, List<Layer>)> variants, string key, JsonNode? picture)
+    {
+        int count = picture is JsonArray list ? list.Count : (picture?["layers"]?[0] ?? picture)?["variation_count"] is { } vc ? (int)(double)vc : 1;
+        for (int v = 0; v < Math.Min(count, Variations); v++)
+        {
+            variants.Add(($"{key}-v{v}", picture is JsonArray pictures ? Layers(pictures[v], 0) : Layers(picture, 0, frame: v)));
+        }
+    }
+
+    /// <summary>One row of an entity's belt sheet (counted from 1), or the row its prototype names instead.</summary>
+    private static List<Layer> BeltRow(JsonObject p, string index, int row)
+    {
+        if (Find(p, "belt_animation_set.animation_set") is not { } set)
+            return [];
+        if (Find(p, $"belt_animation_set.{index}") is { } other)
+            row = (int)(double)other;
+        return Layers(set, 0, frame: (row - 1) * FrameCount(set));
+    }
+
+    /// <summary>
+    /// What is drawn in addition to an entity, depending on its connections: the ends of belts ("start-{side}",
+    /// "end-{side}"), the pipes of machines ("port-{fluid box}-{side}") and the covers on their open ones
+    /// ("cover-{side}"), heat pipes under reactors ("lower", "heat-{connection}-{connected}"), the parts of a fusion
+    /// reactor ("link-{place}-{frame}"), and what fills and closes walls. Sides: 0 north, 1 east, 2 south, 3 west.
+    /// </summary>
+    private static List<(string Key, List<Layer> Layers)> Pieces(string type, JsonObject p)
+    {
+        var pieces = new List<(string, List<Layer>)>();
+        switch (type)
+        {
+            case "transport-belt" or "underground-belt" or "splitter" or "lane-splitter":
+                for (int side = 0; side < 4; side++)
+                {
+                    pieces.Add(($"start-{side}", BeltRow(p, $"starting_{DirectionNames[side]}_index", BeltStarts[side])));
+                    pieces.Add(($"end-{side}", BeltRow(p, $"ending_{DirectionNames[side]}_index", BeltEnds[side])));
+                }
+                return pieces;
+            case "wall":
+                for (int side = 0; side < 4; side++)
+                {
+                    pieces.Add(($"gate-{side}", Layers(Find(p, "pictures.gate_connection_patch"), side)));
+                }
+                AddVariations(pieces, "filling", Find(p, "pictures.filling"));
+                return pieces;
+            case "gate":
+                pieces.Add(("patch", Layers(p["wall_patch"], 0)));
+                return pieces;
+            case "pipe" or "infinity-pipe" or "heat-pipe":
+                return pieces;
+            case "reactor":
+                pieces.Add(("lower", Layers(p["lower_layer_picture"], 0)));
+                int count = (Find(p, "heat_buffer.connections") as JsonArray)?.Count ?? 0;
+                for (int i = 0; i < count; i++)
+                {
+                    pieces.Add(($"heat-{i}-1", Layers(Find(p, "connection_patches_connected.sheet"), 0, frame: i)));
+                    pieces.Add(($"heat-{i}-0", Layers(Find(p, "connection_patches_disconnected.sheet"), 0, frame: i)));
+                }
+                break;
+            case "fusion-reactor":
+                for (int place = 0; Find(p, $"graphics_set.connections_graphics.{place}.pictures") is { } picture; place++)
+                    for (int frame = 0; frame < FrameCount(picture["layers"]?[0] ?? picture); frame++)
+                    {
+                        pieces.Add(($"link-{place}-{frame}", Layers(picture, 0, frame: frame)));
+                    }
+                break;
+        }
+        // a machine's fluid boxes, numbered from 1 as the game does at run time
+        var boxes = (p["fluid_boxes"] as JsonArray)?.ToList() ?? [.. new[] { "fluid_box", "input_fluid_box", "output_fluid_box" }.Select(k => p[k]).Where(b => b is not null)];
+        for (int side = 0; side < 4; side++)
+        {
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                pieces.Add(($"port-{i + 1}-{side}", Layers(Find(boxes[i]!, "pipe_picture"), side)));
+            }
+            if (boxes.Select(b => b!["pipe_covers"]).FirstOrDefault(c => c is not null) is { } covers)
+                pieces.Add(($"cover-{side}", Layers(covers, side)));
+        }
+        return pieces;
     }
 
     /// <summary>An inserter's arm and hand, drawn over the buildings: variant "{direction}-arm".</summary>
@@ -532,6 +657,9 @@ internal static class SpriteExport
         if (o["direction_count"] is { } count && (int)(double)count == 1)
             index = 0;
         int frames = Math.Max(FrameCount(o), o["direction_count"] is { } d2 ? (int)(double)d2 * FrameCount(o) : 1);
+        // variations of a still picture lie side by side
+        if (frames == 1 && o["variation_count"] is { } across)
+            frames = (int)(double)across;
         // without a line length an animation's frames lie in one row, a rotated animation has a row per direction
         int line = o["line_length"] is { } ll && (int)(double)ll > 0 ? (int)(double)ll
             : sheet ? (o["frames"] is { } f ? (int)(double)f : 4)

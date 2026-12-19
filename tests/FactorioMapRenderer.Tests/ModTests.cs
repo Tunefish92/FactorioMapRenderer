@@ -156,7 +156,7 @@ public sealed class ModTests : IDisposable
         Directory.CreateDirectory(Path.Combine(bundled, "icons", "item"));
         File.WriteAllBytes(Path.Combine(bundled, "icons", "item", "steel-chest.png"), Picture(64, 64));
         File.WriteAllText(Path.Combine(bundled, GameData.DataFileName), """
-            {"format":2,"gameVersion":"2.1.23","chart":{},"names":{"entity/steel-chest":"Steel chest"},"icons":["item/steel-chest"],"entityIcons":{}}
+            {"format":3,"gameVersion":"2.1.23","chart":{},"names":{"entity/steel-chest":"Steel chest"},"icons":["item/steel-chest"],"entityIcons":{}}
             """);
         File.WriteAllBytes(Path.Combine(_root, "secret.png"), Picture(64, 64));
         var known = GameData.Load(bundled, _ => { })!;

@@ -24,10 +24,10 @@ Bugs: [Issues](https://github.com/Tunefish92/FactorioMapRenderer/issues) ·
 * **The map view's look** when zoomed out: the ground, water, ore and trees in the colours the game itself uses on
   its map, uncharted land black.
 * **The game's own graphics** when zoomed in, as two layers of their own: the ground in the game's textures, and
-  every building, belt, pipe, inserter, pole, ore stage, tree, rock and nest as the game draws it. The browser
-  draws them from the game's own files (64 px per tile, the game's high-resolution graphics), so they are as sharp
-  as in the game at every zoom and on high-resolution screens. Like the game, which switches from its map to its
-  world when you zoom in.
+  every building, belt, pipe, inserter, pole, ore stage, tree, rock and nest as the game draws it, with belts, pipes, heat
+  pipes and walls connected as in the game. The browser draws them from the game's own files (64 px per tile, the
+  game's high-resolution graphics), so they are as sharp as in the game at every zoom and on high-resolution
+  screens. Like the game, which switches from its map to its world when you zoom in.
 * **The solar system**: the star map with the sun, every planet as a globe drawn from the textures the game wraps
   around its 3D planets (1024 px, with clouds, lava glow and atmosphere, lit from the sun's side), the routes
   between them, and every space platform, in orbit or on its way. A click opens a planet's or platform's map.

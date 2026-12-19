@@ -19,3 +19,12 @@ Tested against a stand-in for the portal; the real one was only asked with a wro
 - [ ] Copy it unchanged to `templates/` in unraid-templates
 
 **Done when** both files are identical on GitHub.
+
+## 3. Links between cargo bays
+
+**Status:** open · **Reported:** 2026-12-19
+
+Cargo bays, landing pads and platform hubs are drawn next to each other without the pieces that join them
+(`graphics_set.connections.tileset`). The covers on a heat exchanger without a heat pipe are missing too.
+
+**Done when** a hub with bays looks joined close up, as in the game.

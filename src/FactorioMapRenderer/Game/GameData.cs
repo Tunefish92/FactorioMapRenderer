@@ -28,7 +28,7 @@ public sealed class GameData
 {
     public const string DataFileName = "gamedata.json";
     /// <summary>Raised when the exported layout changes, so that an older export is made again.</summary>
-    private const int FormatVersion = 2;
+    private const int FormatVersion = 3;
 
     public string Directory { get; }
     public string GameVersion { get; }
@@ -68,8 +68,8 @@ public sealed class GameData
 
     /// <summary>
     /// The entity as the game draws it: the key of its image and where that lies around the entity's position. The
-    /// variant is the direction ("0", "4", "8", "12"), "in-…"/"out-…" for underground belts, "pipe-N" for pipe shapes;
-    /// a picture that is the same in every direction is only there as "0".
+    /// variant is the direction ("0", "4", "8", "12"), "in-…"/"out-…" for underground belts, "pipe-N" for pipe shapes, or
+    /// one of the pieces <see cref="SpriteExport"/> lists; a picture that is the same in every direction is only there as "0".
     /// </summary>
     public (string Key, SpriteBox Box)? Sprite(string entity, string variant, bool exact = false)
     {

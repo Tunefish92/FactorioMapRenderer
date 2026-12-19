@@ -10,7 +10,7 @@ dotnet run --project src/FactorioMapRenderer -c Release -- --export-game-data --
 |---|---|
 | `gamedata.json` | English names, the map view's colours, the ore stages, where each sprite lies around its entity, the ground textures' layout, the star map (places, distances, routes) |
 | `icons/` | the icon of every item, building, fluid, planet, signal and quality, 64 px |
-| `sprites/` | every building, belt, pipe shape, ore stage, tree, rock and nest as the game draws it, at the game's full resolution (64 px per tile), one image per direction |
+| `sprites/` | every building, belt, pipe shape, ore stage, tree, rock and nest as the game draws it, at the game's full resolution (64 px per tile), one image per direction, and the pieces that depend on connections: belt curves and ends, pipe, heat pipe and wall shapes, machines' pipes and covers |
 | `tiles/` | the ground textures of every tile at 64 px per tile (JPEG) |
 | `space/` | the planets as lit globes (1104 px, the globe 1024 px across), drawn from the 2048 × 1024 textures the game wraps around its 3D planets, with their clouds, Vulcanus' glowing lava and a thin atmosphere; the other places of the star map (512 px) and the sun |
 | `logo.png` | the game's icon |

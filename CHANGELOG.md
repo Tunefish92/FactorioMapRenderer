@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+* Everything that connects is drawn connected when zoomed in: belts with their curves, starts and ends, heat pipes and
+  walls with their corners, crossings and ends, walls with their gates. Before, each was the same straight or single
+  piece.
+* Pipes follow the connections the game has, so a pipe no longer joins a neighbour it isn't connected to, and it does
+  join machines and tanks.
+* Machines show their pipe connections, with a cover on the open ones. Nuclear reactors and heating towers show their
+  heat pipes, and fusion reactors no longer have gaps where they connect.
+
 ## 0.2.0 – 2026-12-19
 
 * Fixed: a save with an inserter or splitter that filters by quality alone, without an item, could not be rendered at

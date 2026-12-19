@@ -72,6 +72,16 @@ public sealed class RealGameTests
                       game.surfaces[1].request_to_generate_chunks({0, 0}, 1)
                       game.surfaces[1].force_generate_chunk_requests()
                       game.surfaces[1].create_entity({name = "fmr-test-chest", position = {0.5, 0.5}, force = "player"})
+                      -- a belt that curves, next to a pipe on each side of a pump and two heat pipes
+                      local s = game.surfaces[1]
+                      for _, e in pairs(s.find_entities_filtered({area = {{-2, 2}, {12, 12}}})) do e.destroy() end
+                      local tiles = {}
+                      for x = -2, 12 do for y = 2, 12 do tiles[#tiles + 1] = {name = "grass-1", position = {x, y}} end end
+                      s.set_tiles(tiles)
+                      for _, e in pairs({{"transport-belt", 0.5, 5.5, 4}, {"transport-belt", 1.5, 5.5, 0}, {"heat-pipe", 4.5, 5.5, 0}, {"heat-pipe", 4.5, 6.5, 0},
+                        {"pipe", 7.5, 4.5, 0}, {"pump", 7.5, 6, 0}, {"pipe", 8.5, 5.5, 0}}) do
+                        s.create_entity({name = e[1], position = {e[2], e[3]}, direction = e[4], force = "player"})
+                      end
                     end)
                     """),
             };
@@ -97,6 +107,14 @@ public sealed class RealGameTests
             string exported = FactorioRunner.Export(game, binary, save, set, Path.Combine(root, "run"), _ => { });
             var export = MapExport.Read(exported, header, "modded.zip", null);
             Assert.Contains(export.Surfaces[0].Entities, e => export.Surfaces[0].Prototypes[e.Prototype].Name == "fmr-test-chest");
+
+            // what is connected to what, as the game sees it: the pipe beside the pump is not
+            string? Links(float x, float y) => export.Surfaces[0].Entities.Single(e => e.X == x && e.Y == y).Links;
+            Assert.Equal("s", Links(0.5f, 5.5f));
+            Assert.Equal("c3 e", Links(1.5f, 5.5f));
+            Assert.Equal("m4", Links(4.5f, 5.5f));
+            Assert.Equal("m4", Links(7.5f, 4.5f));
+            Assert.Equal("m0", Links(8.5f, 5.5f));
 
             // and its name and icon reach the map's game data
             var data = ModGameData.Extend(GameData.Empty, game, binary, set, Path.Combine(root, "cache"), _ => { });

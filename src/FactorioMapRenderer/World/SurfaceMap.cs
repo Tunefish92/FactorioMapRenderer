@@ -244,14 +244,17 @@ public sealed class SurfaceMap
     /// <summary>Lie flat on the ground: drawn before everything that stands on it.</summary>
     private static readonly HashSet<string> FlatTypes = ["transport-belt", "underground-belt", "splitter", "lane-splitter", "loader", "loader-1x1", "linked-belt", "pipe", "pipe-to-ground", "heat-pipe"];
 
+    /// <summary>Copper wire as the game draws it (the map view shows it in its own colour).</summary>
+    private static readonly SKColor WireColor = new(206, 124, 70);
+
+    /// <summary>The step from a tile to the one on each side: north, east, south, west.</summary>
+    private static readonly (int X, int Y)[] SideSteps = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+
     /// <summary>
     /// The "game graphics" layer: everything that has a sprite, as the game draws it. Ore first, then what lies flat
     /// (belts, pipes), then the rest from back to front, so that tall buildings stand in front of what is behind them.
     /// Buildings without a sprite are their footprint with their icon.
     /// </summary>
-    /// <summary>Copper wire as the game draws it (the map view shows it in its own colour).</summary>
-    private static readonly SKColor WireColor = new(206, 124, 70);
-
     private void GameGraphics(Dictionary<int, string> forces, GameData game)
     {
         var s = Data;
@@ -267,13 +270,20 @@ public sealed class SurfaceMap
                 layer.Add(shape);
         }
 
-        // pipes take their shape from the pipes next to them
+        // without the export's word on it, pipes take their shape from the pipes next to them
         var pipes = new HashSet<(int, int)>();
         foreach (var e in s.Entities)
             if (s.Prototypes[e.Prototype].Type is "pipe" or "pipe-to-ground" or "pump" or "infinity-pipe")
                 pipes.Add(((int)MathF.Floor(e.X), (int)MathF.Floor(e.Y)));
 
+        var walls = new HashSet<(int X, int Y)>();
+        foreach (var e in s.Entities)
+            if (s.Prototypes[e.Prototype].Type == "wall")
+                walls.Add(((int)MathF.Floor(e.X), (int)MathF.Floor(e.Y)));
+
         var flat = new List<Shape>();
+        // the ends of belts lie over the belts they touch
+        var beltEnds = new List<Shape>();
         var standing = new List<(float Y, Shape Shape)>();
         // rails part by part (beds, ties, metals), the ones on the ground under everything, elevated ones over it
         var rails = Game.SpriteExport.RailParts.Select(_ => new List<Shape>()).ToArray();
@@ -323,9 +333,33 @@ public sealed class SurfaceMap
                     standing.Add((e.Y2, post));
                 continue;
             }
+            string fallback = "0";
             string direction = (e.Direction / 4 * 4).ToString(System.Globalization.CultureInfo.InvariantCulture);
             string variant = direction;
-            if (proto.Type == "pipe")
+            var links = EntityLinks.Parse(e.Links);
+            int variation = Variation(e.X, e.Y);
+            if (proto.Type == "transport-belt" && links.CurveFrom is { } from)
+            {
+                variant = $"curve-{from}-{e.Direction / 4}";
+            }
+            else if (proto.Type == "heat-pipe")
+            {
+                int heated = links.Sides ?? 0;
+                variant = $"pipe-{heated}-v{variation}";
+                fallback = $"pipe-{heated}-v0";
+            }
+            else if (proto.Type == "wall")
+            {
+                // a wall to the north makes no difference to the picture
+                int sides = (links.Sides ?? 0) & 14;
+                variant = $"wall-{sides}-v{variation}";
+                fallback = $"wall-{sides}-v0";
+            }
+            else if (proto.Type is "pipe" or "infinity-pipe" && links.Sides is { } connected)
+            {
+                variant = $"pipe-{connected}";
+            }
+            else if (proto.Type is "pipe" or "infinity-pipe")
             {
                 int x = (int)MathF.Floor(e.X), y = (int)MathF.Floor(e.Y);
                 int mask = (pipes.Contains((x, y - 1)) ? 1 : 0) | (pipes.Contains((x + 1, y)) ? 2 : 0) | (pipes.Contains((x, y + 1)) ? 4 : 0) | (pipes.Contains((x - 1, y)) ? 8 : 0);
@@ -351,8 +385,8 @@ public sealed class SurfaceMap
                 arms.Add(arm);
             // on a space platform the game's picture for platforms first (cargo bays)
             var shape = s.IsPlatform
-                ? Sprite(game, proto.Name, e.X, e.Y, Game.SpriteExport.PlatformVariant, variant, direction)
-                : Sprite(game, proto.Name, e.X, e.Y, variant, direction);
+                ? Sprite(game, proto.Name, e.X, e.Y, Game.SpriteExport.PlatformVariant, variant, fallback, direction)
+                : Sprite(game, proto.Name, e.X, e.Y, variant, fallback, direction);
             if (shape is null)
             {
                 // no sprite (e.g. logistic chests): the footprint with the building's icon
@@ -364,10 +398,12 @@ public sealed class SurfaceMap
                 flat.Add(shape.Value);
             else
                 standing.Add((e.Y2, shape.Value));
+            AddConnections(game, proto, e, links, walls, flat, beltEnds, standing);
         }
         foreach (var part in rails)
             layer.AddRange(part);
         layer.AddRange(flat);
+        layer.AddRange(beltEnds);
         layer.AddRange(standing.OrderBy(p => p.Y).Select(p => p.Shape));
         layer.AddRange(arms);
         foreach (var part in elevated)
@@ -381,6 +417,67 @@ public sealed class SurfaceMap
         foreach (var w in s.Wires)
             layer.Add(new Shape(ShapeKind.Line, w.X1, w.Y1 + tops.GetValueOrDefault((w.X1, w.Y1)), w.X2, w.Y2 + tops.GetValueOrDefault((w.X2, w.Y2)), WireColor));
     }
+
+    /// <summary>
+    /// The pieces the game adds to an entity by what it is connected to: the ends of belts, the pipes of machines and
+    /// the covers on their open connections, the heat pipes of reactors, the links of fusion reactors, and what closes
+    /// the gaps between walls and to gates. Pieces the game data lacks are left out.
+    /// </summary>
+    private static void AddConnections(GameData game, EntityPrototype proto, MapEntity e, EntityLinks links, HashSet<(int X, int Y)> walls,
+        List<Shape> flat, List<Shape> beltEnds, List<(float Y, Shape Shape)> standing)
+    {
+        foreach (var (start, lane) in links.OpenEnds)
+        {
+            // the end lies on the tile behind the start of a belt, or before its end
+            int ahead = e.Direction / 4 % 4, side = start ? (ahead + 2) % 4 : ahead;
+            var (rightX, rightY) = SideSteps[(ahead + 1) % 4];
+            float offset = lane is { } l ? l - 0.5f : 0;
+            if (Piece(game, proto.Name, e.X + SideSteps[side].X + rightX * offset, e.Y + SideSteps[side].Y + rightY * offset, $"{(start ? "start" : "end")}-{side}") is { } end)
+                beltEnds.Add(end);
+        }
+        foreach (var port in links.Ports)
+        {
+            // to the north they stand behind the machine, else before it
+            float y = port.Side == 0 ? e.Y2 - 0.01f : e.Y2 + 0.01f;
+            if (Piece(game, proto.Name, e.X + port.X, e.Y + port.Y, $"port-{port.FluidBox}-{port.Side}") is { } pipe)
+                standing.Add((y, pipe));
+            if (!port.Connected && Piece(game, proto.Name, e.X + port.X, e.Y + port.Y, $"cover-{port.Side}") is { } cover)
+                standing.Add((y, cover));
+        }
+        if (proto.Type == "reactor" && Piece(game, proto.Name, e.X, e.Y, "lower") is { } lower)
+            flat.Add(lower);
+        foreach (var heat in links.HeatConnections)
+        {
+            if (Piece(game, proto.Name, e.X + heat.X, e.Y + heat.Y, $"heat-{heat.Index}-{(heat.Connected ? 1 : 0)}") is { } patch)
+                flat.Add(patch);
+        }
+        foreach (var (place, frame) in links.Reactor)
+        {
+            if (Piece(game, proto.Name, e.X, e.Y, $"link-{place}-{frame}") is { } link)
+                standing.Add((e.Y2, link));
+        }
+        if (proto.Type == "gate" && ((links.Sides ?? 0) & 4) != 0 && Piece(game, proto.Name, e.X, e.Y, "patch") is { } closing)
+            standing.Add((e.Y2, closing));
+        if (proto.Type != "wall")
+            return;
+        for (int side = 0; side < 4; side++)
+        {
+            if ((links.Gates & 1 << side) != 0 && Piece(game, proto.Name, e.X, e.Y, $"gate-{side}") is { } patch)
+                standing.Add((e.Y2, patch));
+        }
+        // four walls in a square have a gap in their middle
+        int x = (int)MathF.Floor(e.X), y0 = (int)MathF.Floor(e.Y);
+        if (walls.Contains((x + 1, y0)) && walls.Contains((x, y0 + 1)) && walls.Contains((x + 1, y0 + 1))
+            && (Piece(game, proto.Name, e.X + 0.5f, e.Y + FillingY, $"filling-v{Variation(e.X, e.Y)}") ?? Piece(game, proto.Name, e.X + 0.5f, e.Y + FillingY, "filling-v0")) is { } filling)
+            standing.Add((e.Y2 + 1.01f, filling));
+    }
+
+    /// <summary>How far below the upper walls of a square the filling of its gap lies.</summary>
+    private const float FillingY = 0f;
+
+    /// <summary>A piece of an entity, or null when the game data does not have it.</summary>
+    private static Shape? Piece(GameData game, string entity, float x, float y, string variant) =>
+        game.Sprite(entity, variant, exact: true) is null ? null : Sprite(game, entity, x, y, variant);
 
     /// <summary>The sprite of an entity at its position, in the first of the variants the game data has.</summary>
     private static Shape? Sprite(GameData game, string entity, float x, float y, params string[] variants)

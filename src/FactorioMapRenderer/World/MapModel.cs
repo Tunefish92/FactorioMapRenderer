@@ -11,7 +11,9 @@ public sealed record TileType(string Name, SKColor Color);
 public sealed record EntityPrototype(string Name, string Type, SKColor? Map, SKColor? Friendly, SKColor? Enemy, int Width, int Height);
 
 /// <summary>A building, vehicle, nest… with its bounding box in tiles; <see cref="Details"/> is the export's JSON.</summary>
-public readonly record struct MapEntity(int Prototype, int Force, float X1, float Y1, float X2, float Y2, byte Direction, float X, float Y, string? Details);
+/// <param name="Links">What it is connected to, see <see cref="EntityLinks"/>; null when the export does not say.</param>
+public readonly record struct MapEntity(int Prototype, int Force, float X1, float Y1, float X2, float Y2, byte Direction, float X, float Y, string? Details,
+    string? Links = null);
 
 /// <summary>A resource tile (with its amount), tree, rock or cliff.</summary>
 /// <param name="Variant">A cliff's orientation ("west-to-east" …), which picks its picture.</param>
@@ -169,7 +171,7 @@ public sealed class MapExport
                     break;
                 case "E":
                     Need(surface).Entities.Add(new MapEntity(protoCodes[I(f[1])], I(f[2]), F(f[3]), F(f[4]), F(f[5]), F(f[6]),
-                        (byte)I(f[7]), F(f[8]), F(f[9]), f.Length > 10 && f[10].Length > 2 ? f[10] : null));
+                        (byte)I(f[7]), F(f[8]), F(f[9]), f.Length > 10 && f[10].Length > 2 ? f[10] : null, f.Length > 11 ? f[11] : null));
                     break;
                 case "R":
                     Need(surface).Resources.Add(new MapPoint(protoCodes[I(f[1])], F(f[2]), F(f[3]), long.Parse(f[4], CultureInfo.InvariantCulture)));

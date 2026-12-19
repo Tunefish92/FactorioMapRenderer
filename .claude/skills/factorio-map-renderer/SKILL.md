@@ -20,6 +20,7 @@ save .zip ─► Save/SaveHeader (version, mods)
 ```
 
 - Missing data on the map (a new entity type, a field) → `control.lua` must export it first, then `World/` reads it. The export format is the contract between the two: change both sides and the synthetic export in `tests/.../TestSupport/SyntheticExport.cs`.
+- Shapes that depend on neighbours (belt curves and ends, pipe/heat pipe/wall shapes, machine ports and covers, reactor links): `links_of` in `control.lua` writes what the game says is connected, `World/EntityLinks.cs` parses it, `SurfaceMap.AddConnections` draws the pieces, `SpriteExport.Pieces` exports them. Never guess connections from neighbouring tiles. A new sprite variant needs a higher `GameData.FormatVersion`, a new `gamedata/` export (full game) and the `"format"` in the tests' fixtures. Not drawn yet: the links between cargo bays, and the covers on a heat exchanger's open heat connection.
 - Wrong colours or shapes zoomed out → `TileRenderer` and `gamedata/gamedata.json` (map colours from the game).
 - Game graphics zoomed in → `HtmlExporter.CloseUp.cs`, `Assets/viewer/closeup-*.js`, sprites in `gamedata/sprites`.
 - Viewer behaviour, search, layers, links → `Assets/viewer/*.js`. Plain JS, no build step, nothing from other sites.
